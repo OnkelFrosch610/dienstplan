@@ -6,7 +6,44 @@ use commands::{AppInner, AppState};
 use config::ConfigManager;
 use db::Database;
 use std::sync::Mutex;
-use tauri::Manager;
+use tauri::{LogicalSize, Manager, WebviewWindow};
+
+/// Adapts the main window's initial logical size to the user's actual monitor
+/// and OS display scaling (Windows 100%–200% DPI, macOS Retina, Linux HiDPI),
+/// avoiding both cramped/clipped windows on laptops and tiny windows on large monitors.
+fn fit_window_to_monitor(window: &WebviewWindow) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+
+    let Some(monitor) = monitor else {
+        return;
+    };
+
+    let scale = monitor.scale_factor().max(1.0);
+    let work = monitor.work_area();
+    let logical_w = (work.size.width as f64) / scale;
+    let logical_h = (work.size.height as f64) / scale;
+
+    if logical_w < 640.0 || logical_h < 480.0 {
+        return;
+    }
+
+    // Use ~94% of usable screen on compact/scaled displays, ~88% on large displays
+    let ratio = if logical_w <= 1480.0 || logical_h <= 880.0 {
+        0.94
+    } else {
+        0.88
+    };
+
+    let target_w = (logical_w * ratio).clamp(860.0_f64.min(logical_w - 24.0), 1860.0);
+    let target_h = (logical_h * ratio).clamp(580.0_f64.min(logical_h - 24.0), 1140.0);
+
+    let _ = window.set_size(LogicalSize::new(target_w.round(), target_h.round()));
+    let _ = window.center();
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -53,6 +90,10 @@ pub fn run() {
                     db: Some(database),
                 }),
             });
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                fit_window_to_monitor(&main_win);
+            }
 
             Ok(())
         })

@@ -1,5 +1,6 @@
 import { api, isTauriRuntime } from '../api';
 import { FEDERAL_STATES } from '../holidays';
+import { getUiScalePreference, setUiScalePreference, type UiScalePref } from '../responsive';
 import { store } from '../state';
 import type { BackupsPayload, FederalStateCode, Person, ThemeMode } from '../types';
 import { checkForAppUpdates, getCurrentAppVersion, getPendingUpdate, openUpdateDialog } from '../updater';
@@ -299,7 +300,7 @@ export function openCategoriesModal(): void {
 export function openSettingsModal(): void {
   const { body, footer } = createModalShell('Einstellungen', 'wide');
   let backupsPayload: BackupsPayload | null = null;
-  let appVersion = '1.1.0';
+  let appVersion = '1.2.0';
   let checkingUpdates = false;
 
   void getCurrentAppVersion().then((v) => {
@@ -441,13 +442,32 @@ export function openSettingsModal(): void {
       ${localDbSectionsHtml}
 
       <div class="settings-section">
-        <h4 class="settings-section-title">Erscheinungsbild (macOS Design)</h4>
+        <h4 class="settings-section-title">Erscheinungsbild & Bildschirm-Skalierung</h4>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-          <span class="muted-note">Folgt automatisch dem macOS Light-/Dark-Mode oder lässt sich fest einstellen.</span>
+          <span class="muted-note">Folgt automatisch dem System-Design (Hell/Dunkel) oder fest einstellbar.</span>
           <div class="segmented">
             <button type="button" class="segmented-btn ${s.theme === 'system' ? 'active' : ''}" data-theme-choice="system">System</button>
             <button type="button" class="segmented-btn ${s.theme === 'light' ? 'active' : ''}" data-theme-choice="light">Hell</button>
             <button type="button" class="segmented-btn ${s.theme === 'dark' ? 'active' : ''}" data-theme-choice="dark">Dunkel</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border-grid)">
+          <span class="muted-note">Passt Zeilenhöhen & Darstellung automatisch an deinen Bildschirm an (oder manuell skalieren).</span>
+          <div class="segmented">
+            ${(
+              [
+                ['auto', 'Auto'],
+                ['0.9', '90 %'],
+                ['1', '100 %'],
+                ['1.1', '110 %'],
+                ['1.2', '120 %'],
+              ] as Array<[UiScalePref, string]>
+            )
+              .map(([val, label]) => {
+                const cur = getUiScalePreference();
+                return `<button type="button" class="segmented-btn ${cur === val ? 'active' : ''}" data-scale-choice="${val}">${label}</button>`;
+              })
+              .join('')}
           </div>
         </div>
       </div>
@@ -637,6 +657,14 @@ export function openSettingsModal(): void {
     body.querySelectorAll<HTMLButtonElement>('[data-theme-choice]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         await store.setTheme(btn.dataset.themeChoice as ThemeMode);
+        renderContent();
+      });
+    });
+
+    // UI Scale choice
+    body.querySelectorAll<HTMLButtonElement>('[data-scale-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setUiScalePreference(btn.dataset.scaleChoice as UiScalePref);
         renderContent();
       });
     });

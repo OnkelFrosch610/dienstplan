@@ -46,14 +46,16 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  height: 52px;
-  padding: 0 14px;
+  gap: clamp(6px, 0.9vw, 12px);
+  min-height: 48px;
+  height: auto;
+  padding: 6px 14px;
   background: var(--bg-toolbar);
   backdrop-filter: saturate(180%) blur(20px);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+  flex-wrap: wrap;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -263,7 +265,7 @@ textarea {
   cursor: pointer;
   box-shadow: var(--shadow-xs);
   outline: none;
-  max-width: 210px;
+  max-width: clamp(132px, 15vw, 210px);
 }
 
 .select-macos:focus {
@@ -504,8 +506,8 @@ textarea {
   z-index: 4;
   background: var(--bg-surface);
   border-right: 1px solid var(--border-subtle);
-  width: 214px;
-  min-width: 214px;
+  width: clamp(152px, 14.5vw, 224px);
+  min-width: clamp(148px, 14vw, 214px);
 }
 
 .roster-table thead .col-sticky {
@@ -516,14 +518,14 @@ textarea {
 }
 
 .col-day {
-  width: 34px;
-  min-width: 32px;
+  width: auto;
+  min-width: 24px;
   text-align: center;
 }
 
 .col-summary {
-  width: 142px;
-  min-width: 142px;
+  width: clamp(110px, 10.5vw, 152px);
+  min-width: clamp(104px, 10vw, 142px);
   text-align: right;
   padding: 0 10px !important;
   background: var(--bg-surface-secondary);
@@ -727,7 +729,7 @@ textarea {
 /* Day Grid Cells */
 .day-cell {
   position: relative;
-  height: 44px;
+  height: var(--month-row-h, 44px);
   cursor: pointer;
   text-align: center;
   transition: background 70ms ease;
@@ -1059,7 +1061,7 @@ textarea {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 282px;
+  grid-template-columns: minmax(0, 1fr) clamp(262px, 21vw, 332px);
   gap: 10px;
   align-items: stretch;
   overflow: hidden;
@@ -1101,32 +1103,32 @@ textarea {
 }
 
 .year-compact-table .col-sticky {
-  width: 98px;
-  min-width: 98px;
+  width: clamp(84px, 7.2vw, 114px);
+  min-width: 84px;
 }
 
 .year-compact-table .col-day {
   width: auto;
-  min-width: 22px;
+  min-width: 20px;
 }
 
 .year-compact-table thead th {
-  height: 36px;
+  height: clamp(30px, 3.6vh, 40px);
 }
 
 .year-compact-table .day-cell.compact {
-  height: 34px;
+  height: var(--year-row-h, 34px);
 }
 
 .year-compact-table .month-label-cell {
-  height: 34px;
+  height: var(--year-row-h, 34px);
   padding: 0 9px;
   font-size: 12px;
 }
 
 .year-compact-table .col-summary {
-  width: 66px;
-  min-width: 66px;
+  width: clamp(58px, 5vw, 76px);
+  min-width: 58px;
   padding: 0 6px !important;
 }
 
@@ -2880,4 +2882,50 @@ textarea {
   gap: 8px;
   padding-top: 8px;
   border-top: 1px dashed var(--border-subtle);
+}
+
+/* Adaptive Screen Density Modes (set automatically by responsive.ts) */
+:root[data-density='compact'] .main-area {
+  padding: 8px 12px 10px;
+  gap: 8px;
+}
+
+:root[data-density='compact'] .brush-bar {
+  padding: 6px 12px;
+  gap: 8px;
+}
+
+:root[data-density='compact'] .brush-pill {
+  height: 25px;
+  padding: 0 8px 0 6px;
+  font-size: 11.5px;
+}
+
+:root[data-density='compact'] .toolbar-group {
+  gap: 6px;
+}
+
+:root[data-density='compact'] .btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+:root[data-density='compact'] .segmented-btn {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+:root[data-density='spacious'] .main-area {
+  padding: 14px 20px 16px;
+  gap: 12px;
+}
+
+:root[data-density='spacious'] .year-compact-table .day-cell.compact .status-chip {
+  font-size: 11px !important;
+  max-height: 30px;
+}
+
+:root[data-density='spacious'] .vac-hero-value {
+  font-size: 25px;
 }

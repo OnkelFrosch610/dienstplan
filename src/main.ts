@@ -18,12 +18,14 @@ import { openSeriesModal } from './components/seriesModal';
 import { renderStatsView } from './components/statsPanel';
 import { renderBrushBar, renderToolbar } from './components/toolbar';
 import { renderYearView } from './components/yearView';
+import { initResponsiveScaling } from './responsive';
 import { store } from './state';
 import { checkForAppUpdates } from './updater';
 import { escapeHtml } from './utils';
 
 const appRoot = document.getElementById('app')!;
 document.documentElement.dataset.os = /mac/i.test(navigator.userAgent) ? 'macos' : 'other';
+initResponsiveScaling();
 
 function renderToast(): HTMLElement | null {
   const toast = store.state.toast;
