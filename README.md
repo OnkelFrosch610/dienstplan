@@ -40,6 +40,8 @@ Fertige Installationspakete stehen unter **[Releases](../../releases)** zum kost
 - **DIN-A4-Querformat PDF-Export, Druck & Kalender-Export (`.ics`):**
   - Vektor-PDF im DIN-A4-Querformat (`@page { size: A4 landscape; }`) für Einzelmonat oder Jahresübersicht („Nur Ich“ oder Team).
   - RFC-5545-konformer `.ics`-Export für Apple Kalender, Outlook, Google Calendar & Thunderbird.
+- **Automatische 1-Klick-Updates (ab v1.1.0):**
+  - Prüft beim Start leise auf neue signierte GitHub-Releases (Windows, macOS & Linux) und installiert Updates per Klick direkt in der App – ohne Datenverlust und komplett offline-kompatibel.
 
 ---
 

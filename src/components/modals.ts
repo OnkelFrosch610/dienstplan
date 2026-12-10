@@ -2,6 +2,7 @@ import { api, isTauriRuntime } from '../api';
 import { FEDERAL_STATES } from '../holidays';
 import { store } from '../state';
 import type { BackupsPayload, FederalStateCode, Person, ThemeMode } from '../types';
+import { checkForAppUpdates, getCurrentAppVersion, getPendingUpdate, openUpdateDialog } from '../updater';
 import { PRESET_COLORS, escapeHtml, formatBytes, getTodayIso } from '../utils';
 import { openAdminUsersModal } from './adminModal';
 import { openChangePasswordModal } from './authScreen';
@@ -298,6 +299,13 @@ export function openCategoriesModal(): void {
 export function openSettingsModal(): void {
   const { body, footer } = createModalShell('Einstellungen', 'wide');
   let backupsPayload: BackupsPayload | null = null;
+  let appVersion = '1.1.0';
+  let checkingUpdates = false;
+
+  void getCurrentAppVersion().then((v) => {
+    appVersion = v;
+    if (document.getElementById('active-modal-overlay')) renderContent();
+  });
 
   const loadBackups = async () => {
     if (store.isCompanyMode()) return;
@@ -460,6 +468,34 @@ export function openSettingsModal(): void {
           </select>
         </div>
       </div>
+
+      ${
+        isTauriRuntime()
+          ? (() => {
+              const pending = getPendingUpdate();
+              return `
+      <div class="settings-section">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div>
+            <h4 class="settings-section-title">App-Updates (Version ${escapeHtml(appVersion)})</h4>
+            <div class="muted-note">
+              ${
+                pending
+                  ? `Neue signierte Version <strong>v${escapeHtml(pending.version)}</strong> ist bereit zur Installation.`
+                  : 'Prüft automatisch beim Start auf neue GitHub-Releases (Windows, macOS & Linux).'
+              }
+            </div>
+          </div>
+          ${
+            pending
+              ? `<button type="button" class="btn btn-primary" data-action="open-pending-update">${ICONS.download}<span>v${escapeHtml(pending.version)} installieren</span></button>`
+              : `<button type="button" class="btn" data-action="check-updates" ${checkingUpdates ? 'disabled' : ''}>${checkingUpdates ? 'Prüfe …' : 'Nach Updates suchen'}</button>`
+          }
+        </div>
+      </div>`;
+            })()
+          : ''
+      }
     `;
 
     // Mode & Account Actions
@@ -609,6 +645,19 @@ export function openSettingsModal(): void {
     body.querySelector<HTMLSelectElement>('#settings-state-select')?.addEventListener('change', async (e) => {
       const code = (e.target as HTMLSelectElement).value as FederalStateCode;
       await store.setFederalState(code);
+    });
+
+    // App Updater
+    body.querySelector('[data-action="open-pending-update"]')?.addEventListener('click', () => {
+      const pending = getPendingUpdate();
+      if (pending) openUpdateDialog(pending);
+    });
+    body.querySelector('[data-action="check-updates"]')?.addEventListener('click', async () => {
+      checkingUpdates = true;
+      renderContent();
+      await checkForAppUpdates({ silent: false });
+      checkingUpdates = false;
+      if (document.getElementById('active-modal-overlay')) renderContent();
     });
   };
 

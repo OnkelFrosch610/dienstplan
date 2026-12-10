@@ -19,6 +19,7 @@ import { renderStatsView } from './components/statsPanel';
 import { renderBrushBar, renderToolbar } from './components/toolbar';
 import { renderYearView } from './components/yearView';
 import { store } from './state';
+import { checkForAppUpdates } from './updater';
 import { escapeHtml } from './utils';
 
 const appRoot = document.getElementById('app')!;
@@ -203,3 +204,8 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
 store.subscribe(renderApp);
 renderApp();
 void store.init();
+
+// Silent background check for signed app updates (offline-safe)
+window.setTimeout(() => {
+  void checkForAppUpdates({ silent: true });
+}, 3000);
