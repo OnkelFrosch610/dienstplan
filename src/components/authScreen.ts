@@ -124,7 +124,7 @@ export function renderAuthScreen(): HTMLElement {
             : !serverUrl
             ? `<div class="auth-login-heading">
                 <h2>Mit Firmen-Server verbinden</h2>
-                <p>Gib unten die Adresse deines selbst gehosteten Cloudflare-Workers ein (z. B. <code>https://dienstplan-api.&lt;dein-betrieb&gt;.workers.dev</code>) und klicke auf <strong>Verbinden</strong>.</p>
+                <p>Gib unten die Adresse deines eigenen Servers ein – z. B. deinen <strong>Cloudflare-Worker</strong> (<code>https://dienstplan-api.&lt;betrieb&gt;.workers.dev</code>) oder deinen lokalen <strong>Docker-/NAS-Server</strong> (<code>http://192.168.1.50:8787</code>).</p>
               </div>`
             : statusError
             ? `<div class="auth-alert error">

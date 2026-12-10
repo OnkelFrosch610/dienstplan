@@ -1,0 +1,15 @@
+services:
+  dienstplan-server:
+    # Vorgebautes Multi-Arch-Image (linux/amd64 & linux/arm64 – z. B. Server, Synology NAS, Raspberry Pi)
+    image: ghcr.io/onkelfrosch610/dienstplan-server:latest
+    # Alternativ lokal aus dem Repo bauen (dafür diese Zeile einkommentieren):
+    # build: ./backend
+    container_name: dienstplan-server
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: "8787"
+      DB_PATH: "/data/dienstplan.sqlite"
+    volumes:
+      - ./dienstplan-data:/data

@@ -2,6 +2,7 @@ import { generateSessionToken, hashPassword, hashSessionToken, verifyPassword } 
 import {
   computePrevYearRemaining,
   countActiveAdmins,
+  ensureSchema,
   getSettings,
   listAllCategories,
   listAllUsers,
@@ -124,10 +125,14 @@ function requireAdmin(user: CloudUser): Response | null {
   return null;
 }
 
+export interface MinimalExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 async function handleApi(
   request: Request,
   env: WorkerEnv,
-  ctx: ExecutionContext
+  ctx: MinimalExecutionContext
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -140,7 +145,13 @@ async function handleApi(
   }
 
   if (method === 'GET' && path === '/api/setup/status') {
-    const cntRow = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
+    let cntRow: { cnt: number } | null = null;
+    try {
+      cntRow = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
+    } catch {
+      await ensureSchema(db);
+      cntRow = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
+    }
     const settings = await getSettings(db);
     return json({
       initialized: Number(cntRow?.cnt ?? 0) > 0,
@@ -150,6 +161,7 @@ async function handleApi(
 
   // One-time Initial Admin Setup (only allowed when zero users exist!)
   if (method === 'POST' && path === '/api/setup/init') {
+    await ensureSchema(db);
     const cntRow = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
     if (Number(cntRow?.cnt ?? 0) > 0) {
       return errJson('Der Betrieb wurde bereits eingerichtet. Bitte normal anmelden.', 409);
@@ -208,6 +220,7 @@ async function handleApi(
 
   // Login (Public)
   if (method === 'POST' && path === '/api/auth/login') {
+    await ensureSchema(db);
     const body = await readJsonBody<{ username: string; password: string }>(request);
     const username = (body.username ?? '').trim().toLowerCase();
     const password = body.password ?? '';
@@ -773,7 +786,11 @@ async function handleApi(
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx: MinimalExecutionContext
+  ): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }

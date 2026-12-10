@@ -77,27 +77,46 @@ npm run tauri build
 
 ---
 
-## Eigenes Cloudflare-Backend (Free Tier) für den betrieblichen Modus
+## Eigenen Firmen-Server einrichten (Betrieblicher Modus)
 
-Im Ordner `backend/` liegt der fertige **Cloudflare Worker + D1 (SQLite)** Server (läuft im kostenlosen Cloudflare-Free-Tarif ohne automatisches Pausieren):
+Jeder Betrieb betreibt seine **eigene, komplett getrennte Datenbank** mit voller Datenhoheit (DSGVO). Du hast die freie Wahl zwischen **Cloudflare (kostenlos in der Cloud)** und **Docker (im eigenen Büro / NAS / Raspberry Pi)** – bei beiden Varianten legt der Server alle Tabellen beim ersten Start vollautomatisch an.
+
+### Option A: 1-Klick-Deploy auf Cloudflare (Free Tier, $0 / Monat)
+
+Ideal, wenn du keinen eigenen Server betreiben möchtest. Cloudflare legt automatisch deinen eigenen Worker und deine eigene EU-SQLite-Datenbank (D1) auf deinem kostenlosen Cloudflare-Account an:
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/OnkelFrosch610/dienstplan/tree/main/backend)
+
+1. Klicke auf **Deploy to Cloudflare** und melde dich bei deinem kostenlosen Cloudflare-Account an.
+2. Nach ca. 1 Minute zeigt Cloudflare deine persönliche Server-URL an (z. B. `https://dienstplan-api.<dein-betrieb>.workers.dev`).
+3. Trage diese URL in der Dienstplan-App unter **Betrieblich → Server-Adresse ändern** ein – beim allerersten Verbinden werden alle Tabellen automatisch angelegt und du kannst direkt dein erstes Admin-Konto erstellen.
+
+*(Alternativ per Terminal im Ordner `backend/`: `npm install && npx cf auth login && npx cf deploy`.)*
+
+---
+
+### Option B: Self-Hosting mit Docker (Eigener Server, Synology NAS, Raspberry Pi)
+
+Ideal, wenn die Daten das eigene Firmennetzwerk oder VPN gar nicht verlassen sollen. Das fertige Multi-Arch-Image (`linux/amd64` & `linux/arm64`) nutzt dieselbe Backend-Logik mit einer persistenten SQLite-Datenbank im Volume `/data`:
 
 ```bash
-cd backend
-npm install
-
-# 1. Einmalig bei Cloudflare anmelden
-npx cf auth login
-
-# 2. EU-D1-Datenbank anlegen und Schema einspielen
-npx cf d1 create --name dienstplan-cloud-db --jurisdiction eu
-# (Ausgegebene Datenbank-UUID kopieren)
-npx cf d1 migrations apply <DEINE-D1-UUID> --dir ./migrations
-
-# 3. Worker deployen
-CLOUDFLARE_D1_ID=<DEINE-D1-UUID> npx cf deploy
+# docker-compose.yml herunterladen und starten
+curl -O https://raw.githubusercontent.com/OnkelFrosch610/dienstplan/main/docker-compose.yml
+docker compose up -d
 ```
 
-Trage anschließend die ausgegebene `https://dienstplan-api.<deine-subdomain>.workers.dev`-Adresse in der App unter **Betrieblich → Server-Adresse ändern** ein und richte direkt in der App dein erstes Admin-Konto ein.
+Oder als einzelner Befehl ohne Compose:
+
+```bash
+docker run -d \
+  --name dienstplan-server \
+  --restart unless-stopped \
+  -p 8787:8787 \
+  -v dienstplan-data:/data \
+  ghcr.io/onkelfrosch610/dienstplan-server:latest
+```
+
+Danach ist dein Firmen-Server sofort erreichbar unter `http://<SERVER-IP>:8787` (bzw. per Reverse Proxy wie Caddy, Traefik oder Nginx unter `https://dienstplan.deine-firma.de`). Trage die Adresse in der App unter **Betrieblich** ein und richte dein erstes Admin-Konto ein.
 
 ---
 
