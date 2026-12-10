@@ -1,0 +1,165 @@
+export type FederalStateCode =
+  | 'BW'
+  | 'BY'
+  | 'BE'
+  | 'BB'
+  | 'HB'
+  | 'HH'
+  | 'HE'
+  | 'MV'
+  | 'NI'
+  | 'NW'
+  | 'RP'
+  | 'SL'
+  | 'SN'
+  | 'ST'
+  | 'SH'
+  | 'TH';
+
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type ViewMode = 'month' | 'year' | 'stats';
+export type YearViewScope = 'person' | 'team';
+export type AppMode = 'private' | 'company';
+export type UserRole = 'admin' | 'user';
+export type UserVisibility = 'self_only' | 'team_masked' | 'team_full';
+
+export interface CloudUser {
+  id: number;
+  username: string;
+  role: UserRole;
+  personId: number | null;
+  personName: string | null;
+  visibility: UserVisibility;
+  canEditSelf: boolean;
+  mustChangePassword: boolean;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface CloudBootstrapPayload {
+  companyName: string;
+  user: CloudUser;
+  settings: Record<string, string>;
+  people: Person[];
+  categories: Category[];
+  entries: Entry[];
+  allowances: VacationAllowance[];
+  prevYearRemaining: Record<number, number>;
+}
+
+export type SpecialLeaveStatus = 'pending' | 'approved' | 'rejected';
+
+export interface Person {
+  id: number;
+  name: string;
+  role: string;
+  isSelf: boolean;
+  defaultVacationDays?: number;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface VacationAllowance {
+  personId: number;
+  year: number;
+  annualDays: number;
+  carryoverDays: number;
+  specialLeaveStatus: SpecialLeaveStatus;
+  specialLeaveNote: string;
+}
+
+export interface YearDataPayload {
+  entries: Entry[];
+  allowances: VacationAllowance[];
+  prevYearRemaining: Record<number, number>;
+}
+
+export interface BackupInfo {
+  filename: string;
+  path: string;
+  sizeBytes: number;
+  isAuto: boolean;
+}
+
+export interface BackupsPayload {
+  backupsDir: string;
+  backups: BackupInfo[];
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  shortCode: string;
+  color: string;
+  sortOrder: number;
+  isSensitive?: boolean;
+  isSystemMasked?: boolean;
+}
+
+export interface Entry {
+  id: number;
+  personId: number;
+  date: string; // YYYY-MM-DD
+  categoryId: number | null;
+  note: string;
+}
+
+export interface BatchEntryInput {
+  personId: number;
+  date: string;
+  categoryId: number | null;
+  note?: string | null;
+}
+
+export interface AppBootstrapPayload {
+  dbPath: string;
+  defaultDbPath: string;
+  isCustomDbPath: boolean;
+  dbSizeBytes: number;
+  totalEntriesCount: number;
+  icloudDir: string | null;
+  theme: ThemeMode;
+  settings: Record<string, string>;
+  people: Person[];
+  categories: Category[];
+  entries: Entry[];
+  allowances: VacationAllowance[];
+  prevYearRemaining: Record<number, number>;
+}
+
+export interface HolidayInfo {
+  date: string; // YYYY-MM-DD
+  name: string;
+  type: string;
+}
+
+export interface PersonYearStats {
+  person: Person;
+  countsByCategory: Record<number, number>;
+  totalDays: number;
+  notesCount: number;
+}
+
+export type ExportScope = 'team' | 'self';
+export type ExportPeriod = 'month' | 'year';
+
+export interface ExportOptions {
+  scope: ExportScope;
+  period: ExportPeriod;
+  year: number;
+  month: number; // 1..12 (used when period === 'month')
+  includeStats: boolean;
+  includeHolidaysList: boolean;
+  includeNotes: boolean;
+}
+
+export interface IcsExportOptions {
+  scope: ExportScope;
+  period: ExportPeriod;
+  year: number;
+  month: number; // 1..12 (used when period === 'month')
+  categoryIds: number[]; // selected category IDs to export
+  mergeConsecutiveDays: boolean;
+  includeHolidays: boolean;
+  includeNotes: boolean;
+}

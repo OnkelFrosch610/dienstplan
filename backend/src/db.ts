@@ -1,0 +1,419 @@
+import {
+  MASKED_ABSENCE_CATEGORY,
+  type BatchEntryInput,
+  type Category,
+  type CloudUser,
+  type Entry,
+  type Person,
+  type SpecialLeaveStatus,
+  type UserRole,
+  type UserVisibility,
+  type VacationAllowance,
+} from './types';
+
+export interface DbUserRow {
+  id: number;
+  username: string;
+  password_hash: string;
+  role: UserRole;
+  person_id: number | null;
+  person_name: string | null;
+  visibility: UserVisibility;
+  can_edit_self: number;
+  must_change_password: number;
+  is_active: number;
+  created_at: string;
+}
+
+export function mapUserRow(row: DbUserRow): CloudUser {
+  return {
+    id: Number(row.id),
+    username: row.username,
+    role: row.role,
+    personId: row.person_id !== null ? Number(row.person_id) : null,
+    personName: row.person_name ?? null,
+    visibility: row.visibility,
+    canEditSelf: Number(row.can_edit_self) === 1,
+    mustChangePassword: Number(row.must_change_password) === 1,
+    isActive: Number(row.is_active) === 1,
+    createdAt: row.created_at,
+  };
+}
+
+export async function getSettings(db: D1Database): Promise<Record<string, string>> {
+  const { results } = await db
+    .prepare('SELECT key, value FROM settings')
+    .all<{ key: string; value: string }>();
+  const out: Record<string, string> = {};
+  for (const r of results ?? []) {
+    out[r.key] = r.value;
+  }
+  return out;
+}
+
+export async function setSetting(
+  db: D1Database,
+  key: string,
+  value: string
+): Promise<Record<string, string>> {
+  await db
+    .prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    )
+    .bind(key, value)
+    .run();
+  return getSettings(db);
+}
+
+export async function seedDefaultCategoriesIfEmpty(db: D1Database): Promise<void> {
+  const row = await db.prepare('SELECT COUNT(*) as cnt FROM categories').first<{ cnt: number }>();
+  if (row && Number(row.cnt) > 0) return;
+
+  const defaults: Array<[string, string, string, number, number]> = [
+    ['Arbeit', 'A', '#3B82F6', 0, 0],
+    ['Urlaub', 'U', '#10B981', 1, 0],
+    ['Krank', 'K', '#EF4444', 2, 1],
+    ['Sonderurlaub', 'SU', '#8B5CF6', 3, 0],
+    ['Frei / Ausgleich', 'F', '#F59E0B', 4, 0],
+    ['Homeoffice', 'HO', '#06B6D4', 5, 0],
+    ['Geplanter Urlaub', 'GU', '#84CC16', 6, 0],
+    ['Berufsschule', 'BS', '#6366F1', 7, 0],
+    ['Betrieblicher Feiertag', 'BFT', '#16A34A', 8, 0],
+  ];
+
+  const stmts = defaults.map(([name, shortCode, color, sortOrder, isSensitive]) =>
+    db
+      .prepare(
+        'INSERT INTO categories (name, short_code, color, sort_order, is_sensitive) VALUES (?, ?, ?, ?, ?)'
+      )
+      .bind(name, shortCode, color, sortOrder, isSensitive)
+  );
+  await db.batch(stmts);
+}
+
+export async function listAllCategories(db: D1Database): Promise<Category[]> {
+  const { results } = await db
+    .prepare(
+      'SELECT id, name, short_code, color, sort_order, is_sensitive FROM categories ORDER BY sort_order ASC, id ASC'
+    )
+    .all<{
+      id: number;
+      name: string;
+      short_code: string;
+      color: string;
+      sort_order: number;
+      is_sensitive: number;
+    }>();
+
+  return (results ?? []).map((r) => ({
+    id: Number(r.id),
+    name: r.name,
+    shortCode: r.short_code,
+    color: r.color,
+    sortOrder: Number(r.sort_order),
+    isSensitive: Number(r.is_sensitive) === 1,
+  }));
+}
+
+export async function listPeopleForUser(db: D1Database, user: CloudUser): Promise<Person[]> {
+  const { results } = await db
+    .prepare(
+      'SELECT id, name, role, default_vacation_days, sort_order, created_at FROM people ORDER BY sort_order ASC, id ASC'
+    )
+    .all<{
+      id: number;
+      name: string;
+      role: string;
+      default_vacation_days: number;
+      sort_order: number;
+      created_at: string;
+    }>();
+
+  let people: Person[] = (results ?? []).map((r) => ({
+    id: Number(r.id),
+    name: r.name,
+    role: r.role,
+    isSelf: user.personId !== null && Number(r.id) === user.personId,
+    defaultVacationDays: Number(r.default_vacation_days ?? 30),
+    sortOrder: Number(r.sort_order),
+    createdAt: r.created_at,
+  }));
+
+  if (user.role !== 'admin' && user.visibility === 'self_only') {
+    people = people.filter((p) => p.id === user.personId);
+  }
+
+  return people;
+}
+
+export function applyEntryVisibilityFilter(
+  entries: Entry[],
+  categories: Category[],
+  user: CloudUser
+): { entries: Entry[]; includeMaskedCategory: boolean } {
+  if (user.role === 'admin') {
+    return { entries, includeMaskedCategory: false };
+  }
+
+  if (user.visibility === 'self_only') {
+    return {
+      entries: entries.filter((e) => user.personId !== null && e.personId === user.personId),
+      includeMaskedCategory: false,
+    };
+  }
+
+  if (user.visibility === 'team_full') {
+    return {
+      entries: entries.map((e) =>
+        user.personId !== null && e.personId === user.personId ? e : { ...e, note: '' }
+      ),
+      includeMaskedCategory: false,
+    };
+  }
+
+  // team_masked: mask sensitive categories (e.g. Krank) for colleagues & hide colleagues' private notes
+  const sensitiveCatIds = new Set(categories.filter((c) => c.isSensitive).map((c) => c.id));
+  let usedMask = false;
+
+  const filtered = entries.map((e) => {
+    if (user.personId !== null && e.personId === user.personId) {
+      return e;
+    }
+    if (e.categoryId !== null && sensitiveCatIds.has(e.categoryId)) {
+      usedMask = true;
+      return {
+        ...e,
+        categoryId: MASKED_ABSENCE_CATEGORY.id,
+        note: '',
+      };
+    }
+    return { ...e, note: '' };
+  });
+
+  return { entries: filtered, includeMaskedCategory: usedMask };
+}
+
+export async function listEntriesForYear(
+  db: D1Database,
+  year: number,
+  user: CloudUser,
+  categories: Category[]
+): Promise<{ entries: Entry[]; includeMaskedCategory: boolean }> {
+  const start = `${String(year).padStart(4, '0')}-01-01`;
+  const end = `${String(year).padStart(4, '0')}-12-31`;
+  return listEntriesInRange(db, start, end, user, categories);
+}
+
+export async function listEntriesInRange(
+  db: D1Database,
+  startDate: string,
+  endDate: string,
+  user: CloudUser,
+  categories: Category[]
+): Promise<{ entries: Entry[]; includeMaskedCategory: boolean }> {
+  const { results } = await db
+    .prepare(
+      'SELECT id, person_id, date, category_id, note FROM entries WHERE date >= ? AND date <= ? ORDER BY date ASC, person_id ASC'
+    )
+    .bind(startDate, endDate)
+    .all<{
+      id: number;
+      person_id: number;
+      date: string;
+      category_id: number | null;
+      note: string;
+    }>();
+
+  const raw: Entry[] = (results ?? []).map((r) => ({
+    id: Number(r.id),
+    personId: Number(r.person_id),
+    date: r.date,
+    categoryId: r.category_id !== null ? Number(r.category_id) : null,
+    note: r.note ?? '',
+  }));
+
+  return applyEntryVisibilityFilter(raw, categories, user);
+}
+
+export async function listVacationAllowances(
+  db: D1Database,
+  year: number,
+  user: CloudUser
+): Promise<VacationAllowance[]> {
+  const { results } = await db
+    .prepare(
+      'SELECT person_id, year, annual_days, carryover_days, special_leave_status, special_leave_note FROM vacation_allowances WHERE year = ?'
+    )
+    .bind(year)
+    .all<{
+      person_id: number;
+      year: number;
+      annual_days: number;
+      carryover_days: number;
+      special_leave_status: string;
+      special_leave_note: string;
+    }>();
+
+  let list: VacationAllowance[] = (results ?? []).map((r) => ({
+    personId: Number(r.person_id),
+    year: Number(r.year),
+    annualDays: Number(r.annual_days),
+    carryoverDays: Number(r.carryover_days),
+    specialLeaveStatus:
+      r.special_leave_status === 'approved' || r.special_leave_status === 'rejected'
+        ? (r.special_leave_status as SpecialLeaveStatus)
+        : 'pending',
+    specialLeaveNote: r.special_leave_note ?? '',
+  }));
+
+  // Non-admins only receive their own private vacation balance
+  if (user.role !== 'admin') {
+    list = list.filter((a) => user.personId !== null && a.personId === user.personId);
+  }
+
+  return list;
+}
+
+function isRegularVacCat(cat: Category): boolean {
+  const code = cat.shortCode.trim().toUpperCase();
+  const name = cat.name.trim().toLowerCase();
+  if (code === 'SU' || name.includes('sonder')) return false;
+  return code === 'U' || code === 'GU' || name === 'urlaub' || name.includes('urlaub');
+}
+
+export async function computePrevYearRemaining(
+  db: D1Database,
+  year: number,
+  user: CloudUser,
+  categories: Category[]
+): Promise<Record<number, number>> {
+  const prevYear = year - 1;
+  const start = `${String(prevYear).padStart(4, '0')}-01-01`;
+  const end = `${String(prevYear).padStart(4, '0')}-12-31`;
+
+  const vacCatIds = new Set(categories.filter(isRegularVacCat).map((c) => c.id));
+  if (vacCatIds.size === 0) return {};
+
+  const people = await listPeopleForUser(db, user);
+  const prevAllowances = await listVacationAllowances(db, prevYear, user);
+  const allowanceMap = new Map(prevAllowances.map((a) => [a.personId, a]));
+
+  const { results: prevEntries } = await db
+    .prepare('SELECT person_id, category_id FROM entries WHERE date >= ? AND date <= ?')
+    .bind(start, end)
+    .all<{ person_id: number; category_id: number | null }>();
+
+  const usedByPerson = new Map<number, number>();
+  for (const e of prevEntries ?? []) {
+    if (e.category_id !== null && vacCatIds.has(Number(e.category_id))) {
+      const pid = Number(e.person_id);
+      usedByPerson.set(pid, (usedByPerson.get(pid) ?? 0) + 1);
+    }
+  }
+
+  const out: Record<number, number> = {};
+  for (const p of people) {
+    if (user.role !== 'admin' && p.id !== user.personId) continue;
+    const allow = allowanceMap.get(p.id);
+    const used = usedByPerson.get(p.id) ?? 0;
+    if (!allow && used === 0) continue;
+    const annual = allow ? allow.annualDays : p.defaultVacationDays;
+    const carry = allow ? allow.carryoverDays : 0;
+    const rem = Math.round((annual + carry - used) * 100) / 100;
+    if (rem > 0) {
+      out[p.id] = rem;
+    }
+  }
+  return out;
+}
+
+export async function upsertEntriesBatch(
+  db: D1Database,
+  items: BatchEntryInput[],
+  actingUser: CloudUser
+): Promise<void> {
+  if (items.length === 0) return;
+
+  for (const item of items) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
+      throw new Error(`Ungültiges Datumsformat: ${item.date}`);
+    }
+    if (actingUser.role !== 'admin') {
+      if (!actingUser.canEditSelf) {
+        throw new Error('FORBIDDEN: Du hast aktuell nur Leserechte.');
+      }
+      if (actingUser.personId === null || item.personId !== actingUser.personId) {
+        throw new Error('FORBIDDEN: Du darfst nur deine eigenen Einträge bearbeiten.');
+      }
+    }
+    if (item.categoryId === MASKED_ABSENCE_CATEGORY.id) {
+      throw new Error('Ungültige Kategorie.');
+    }
+  }
+
+  // Fetch existing entries for involved dates to preserve notes when item.note is undefined
+  const stmts: D1PreparedStatement[] = [];
+  for (const item of items) {
+    let finalNote = '';
+    if (item.note !== undefined && item.note !== null) {
+      finalNote = item.note.trim().slice(0, 500);
+    } else {
+      const existing = await db
+        .prepare('SELECT note FROM entries WHERE person_id = ? AND date = ?')
+        .bind(item.personId, item.date)
+        .first<{ note: string }>();
+      finalNote = existing?.note ?? '';
+    }
+
+    if (item.categoryId === null && finalNote.length === 0) {
+      stmts.push(
+        db
+          .prepare('DELETE FROM entries WHERE person_id = ? AND date = ?')
+          .bind(item.personId, item.date)
+      );
+    } else {
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO entries (person_id, date, category_id, note, updated_by_user_id, updated_at)
+             VALUES (?, ?, ?, ?, ?, datetime('now'))
+             ON CONFLICT(person_id, date) DO UPDATE SET
+               category_id = excluded.category_id,
+               note = excluded.note,
+               updated_by_user_id = excluded.updated_by_user_id,
+               updated_at = datetime('now')`
+          )
+          .bind(item.personId, item.date, item.categoryId, finalNote, actingUser.id)
+      );
+    }
+  }
+
+  // D1 batch executes atomically in a transaction
+  await db.batch(stmts);
+}
+
+export async function listAllUsers(db: D1Database): Promise<CloudUser[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT u.id, u.username, u.password_hash, u.role, u.person_id, p.name as person_name,
+              u.visibility, u.can_edit_self, u.must_change_password, u.is_active, u.created_at
+       FROM users u
+       LEFT JOIN people p ON p.id = u.person_id
+       ORDER BY u.role ASC, u.username ASC`
+    )
+    .all<DbUserRow>();
+
+  return (results ?? []).map(mapUserRow);
+}
+
+export async function countActiveAdmins(db: D1Database, excludeUserId?: number): Promise<number> {
+  const row = excludeUserId
+    ? await db
+        .prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?")
+        .bind(excludeUserId)
+        .first<{ cnt: number }>()
+    : await db
+        .prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'admin' AND is_active = 1")
+        .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}

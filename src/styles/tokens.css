@@ -1,0 +1,165 @@
+:root {
+  color-scheme: light dark;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display',
+    'Helvetica Neue', system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
+
+  /* Light mode defaults */
+  --bg-window: #f5f5f7;
+  --bg-surface: #ffffff;
+  --bg-surface-secondary: #f9f9fb;
+  --bg-toolbar: rgba(246, 246, 248, 0.88);
+  --bg-control: rgba(0, 0, 0, 0.055);
+  --bg-control-hover: rgba(0, 0, 0, 0.09);
+  --bg-control-active: #ffffff;
+  --bg-row-hover: rgba(0, 122, 255, 0.035);
+  --bg-self-row: rgba(0, 122, 255, 0.045);
+
+  --bg-weekend: rgba(142, 142, 147, 0.11);
+  --bg-weekend-header: rgba(142, 142, 147, 0.16);
+  --bg-holiday: rgba(255, 59, 48, 0.085);
+  --bg-holiday-header: rgba(255, 59, 48, 0.14);
+  --bg-school-holiday: rgba(245, 158, 11, 0.11);
+  --bg-school-holiday-header: rgba(245, 158, 11, 0.18);
+  --bg-invalid-day: repeating-linear-gradient(
+    -45deg,
+    rgba(0, 0, 0, 0.02),
+    rgba(0, 0, 0, 0.02) 4px,
+    rgba(0, 0, 0, 0.055) 4px,
+    rgba(0, 0, 0, 0.055) 8px
+  );
+
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --border-subtle: rgba(0, 0, 0, 0.085);
+  --border-grid: rgba(0, 0, 0, 0.065);
+
+  --text-primary: #1d1d1f;
+  --text-secondary: #636366;
+  --text-tertiary: #8e8e93;
+
+  --accent: #007aff;
+  --accent-hover: #0066d6;
+  --accent-soft: rgba(0, 122, 255, 0.12);
+  --danger: #ff3b30;
+  --danger-soft: rgba(255, 59, 48, 0.12);
+  --success: #34c759;
+  --holiday-color: #d92d20;
+  --school-holiday-color: #b45309;
+  --school-holiday-bar: #f59e0b;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.07), 0 0 1px rgba(0, 0, 0, 0.08);
+  --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(0, 0, 0, 0.08);
+
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 12px;
+  --radius-xl: 14px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] {
+    --bg-window: #1c1c1e;
+    --bg-surface: #242426;
+    --bg-surface-secondary: #2c2c2e;
+    --bg-toolbar: rgba(34, 34, 37, 0.88);
+    --bg-control: rgba(255, 255, 255, 0.08);
+    --bg-control-hover: rgba(255, 255, 255, 0.13);
+    --bg-control-active: #3a3a3d;
+    --bg-row-hover: rgba(10, 132, 255, 0.08);
+    --bg-self-row: rgba(10, 132, 255, 0.09);
+
+    --bg-weekend: rgba(255, 255, 255, 0.05);
+    --bg-weekend-header: rgba(255, 255, 255, 0.085);
+    --bg-holiday: rgba(255, 69, 58, 0.13);
+    --bg-holiday-header: rgba(255, 69, 58, 0.21);
+    --bg-school-holiday: rgba(245, 158, 11, 0.13);
+    --bg-school-holiday-header: rgba(245, 158, 11, 0.21);
+    --bg-invalid-day: repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.015),
+      rgba(255, 255, 255, 0.015) 4px,
+      rgba(255, 255, 255, 0.045) 4px,
+      rgba(255, 255, 255, 0.045) 8px
+    );
+
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --border-subtle: rgba(255, 255, 255, 0.11);
+    --border-grid: rgba(255, 255, 255, 0.075);
+
+    --text-primary: #f5f5f7;
+    --text-secondary: #a1a1a6;
+    --text-tertiary: #787880;
+
+    --accent: #0a84ff;
+    --accent-hover: #389bff;
+    --accent-soft: rgba(10, 132, 255, 0.2);
+    --danger: #ff453a;
+    --danger-soft: rgba(255, 69, 58, 0.18);
+    --success: #30d158;
+    --holiday-color: #ff6961;
+    --school-holiday-color: #fbbf24;
+    --school-holiday-bar: #f59e0b;
+
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.36), 0 0 1px rgba(255, 255, 255, 0.08);
+    --shadow-popover: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.12);
+    --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-window: #1c1c1e;
+  --bg-surface: #242426;
+  --bg-surface-secondary: #2c2c2e;
+  --bg-toolbar: rgba(34, 34, 37, 0.88);
+  --bg-control: rgba(255, 255, 255, 0.08);
+  --bg-control-hover: rgba(255, 255, 255, 0.13);
+  --bg-control-active: #3a3a3d;
+  --bg-row-hover: rgba(10, 132, 255, 0.08);
+  --bg-self-row: rgba(10, 132, 255, 0.09);
+
+  --bg-weekend: rgba(255, 255, 255, 0.05);
+  --bg-weekend-header: rgba(255, 255, 255, 0.085);
+  --bg-holiday: rgba(255, 69, 58, 0.13);
+  --bg-holiday-header: rgba(255, 69, 58, 0.21);
+  --bg-school-holiday: rgba(245, 158, 11, 0.13);
+  --bg-school-holiday-header: rgba(245, 158, 11, 0.21);
+  --bg-invalid-day: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.015),
+    rgba(255, 255, 255, 0.015) 4px,
+    rgba(255, 255, 255, 0.045) 4px,
+    rgba(255, 255, 255, 0.045) 8px
+  );
+
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-subtle: rgba(255, 255, 255, 0.11);
+  --border-grid: rgba(255, 255, 255, 0.075);
+
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1a6;
+  --text-tertiary: #787880;
+
+  --accent: #0a84ff;
+  --accent-hover: #389bff;
+  --accent-soft: rgba(10, 132, 255, 0.2);
+  --danger: #ff453a;
+  --danger-soft: rgba(255, 69, 58, 0.18);
+  --success: #30d158;
+  --holiday-color: #ff6961;
+  --school-holiday-color: #fbbf24;
+  --school-holiday-bar: #f59e0b;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.36), 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-popover: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}

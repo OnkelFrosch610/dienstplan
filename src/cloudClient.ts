@@ -1,0 +1,304 @@
+import { getSavedCloudServerUrl, getSavedCloudToken, normalizeServerUrl } from './cloudConfig';
+import type {
+  BatchEntryInput,
+  Category,
+  CloudBootstrapPayload,
+  CloudUser,
+  Entry,
+  Person,
+  SpecialLeaveStatus,
+  UserRole,
+  UserVisibility,
+  VacationAllowance,
+  YearDataPayload,
+} from './types';
+
+export class CloudApiError extends Error {
+  public readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'CloudApiError';
+    this.status = status;
+  }
+}
+
+async function requestJson<T>(
+  path: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    serverUrl?: string;
+    token?: string | null;
+    skipAuth?: boolean;
+  } = {}
+): Promise<T> {
+  const baseUrl = normalizeServerUrl(options.serverUrl ?? getSavedCloudServerUrl());
+  if (!baseUrl) {
+    throw new CloudApiError('Bitte gib eine gültige Server-Adresse an.', 0);
+  }
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (!options.skipAuth) {
+    const tok = options.token !== undefined ? options.token : getSavedCloudToken();
+    if (tok) {
+      headers['Authorization'] = `Bearer ${tok}`;
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new CloudApiError(
+      `Cloud-Server (${baseUrl}) nicht erreichbar. Bitte Internetverbindung und Server-Adresse prüfen.`,
+      0
+    );
+  }
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!res.ok) {
+    const msg =
+      (parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error: unknown }).error === 'string'
+        ? (parsed as { error: string }).error
+        : null) ?? `Serverfehler (${res.status})`;
+    throw new CloudApiError(msg, res.status);
+  }
+
+  return parsed as T;
+}
+
+export const cloudClient = {
+  getSetupStatus(serverUrl?: string): Promise<{ initialized: boolean; companyName: string }> {
+    return requestJson('/api/setup/status', { serverUrl, skipAuth: true });
+  },
+
+  initCompany(
+    serverUrl: string,
+    payload: {
+      companyName: string;
+      username: string;
+      displayName: string;
+      password: string;
+      federalState: string;
+    }
+  ): Promise<{ token: string; user: CloudUser; companyName: string }> {
+    return requestJson('/api/setup/init', {
+      method: 'POST',
+      serverUrl,
+      body: payload,
+      skipAuth: true,
+    });
+  },
+
+  login(
+    serverUrl: string,
+    username: string,
+    password: string
+  ): Promise<{ token: string; user: CloudUser; companyName: string }> {
+    return requestJson('/api/auth/login', {
+      method: 'POST',
+      serverUrl,
+      body: { username, password },
+      skipAuth: true,
+    });
+  },
+
+  logout(): Promise<{ ok: boolean }> {
+    return requestJson('/api/auth/logout', { method: 'POST' });
+  },
+
+  changePassword(currentPassword: string, newPassword: string): Promise<{ ok: boolean }> {
+    return requestJson('/api/auth/change-password', {
+      method: 'POST',
+      body: { currentPassword, newPassword },
+    });
+  },
+
+  getBootstrap(year: number): Promise<CloudBootstrapPayload> {
+    return requestJson(`/api/bootstrap?year=${encodeURIComponent(String(year))}`);
+  },
+
+  getYearData(year: number): Promise<YearDataPayload> {
+    return requestJson(`/api/year-data?year=${encodeURIComponent(String(year))}`);
+  },
+
+  getEntriesForYear(year: number): Promise<Entry[]> {
+    return requestJson(`/api/entries?year=${encodeURIComponent(String(year))}`);
+  },
+
+  getEntriesInRange(startDate: string, endDate: string): Promise<Entry[]> {
+    return requestJson(
+      `/api/entries/range?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`
+    );
+  },
+
+  setEntriesBatch(items: BatchEntryInput[], year: number): Promise<Entry[]> {
+    return requestJson('/api/entries/batch', {
+      method: 'POST',
+      body: { items, year },
+    });
+  },
+
+  setVacationAllowance(
+    personId: number,
+    year: number,
+    annualDays: number,
+    carryoverDays: number,
+    specialLeaveStatus: SpecialLeaveStatus,
+    specialLeaveNote: string
+  ): Promise<VacationAllowance[]> {
+    return requestJson('/api/allowances', {
+      method: 'PUT',
+      body: { personId, year, annualDays, carryoverDays, specialLeaveStatus, specialLeaveNote },
+    });
+  },
+
+  setSetting(key: string, value: string): Promise<Record<string, string>> {
+    return requestJson('/api/settings', {
+      method: 'PUT',
+      body: { key, value },
+    });
+  },
+
+  createPerson(
+    name: string,
+    role: string,
+    defaultVacationDays?: number
+  ): Promise<Person[]> {
+    return requestJson('/api/people', {
+      method: 'POST',
+      body: { name, role, defaultVacationDays },
+    });
+  },
+
+  updatePerson(
+    id: number,
+    name: string,
+    role: string,
+    defaultVacationDays?: number
+  ): Promise<Person[]> {
+    return requestJson(`/api/people/${id}`, {
+      method: 'PUT',
+      body: { name, role, defaultVacationDays },
+    });
+  },
+
+  deletePerson(id: number): Promise<Person[]> {
+    return requestJson(`/api/people/${id}`, { method: 'DELETE' });
+  },
+
+  reorderPeople(orderedIds: number[]): Promise<Person[]> {
+    return requestJson('/api/people/reorder', {
+      method: 'POST',
+      body: { orderedIds },
+    });
+  },
+
+  createCategory(
+    name: string,
+    shortCode: string,
+    color: string,
+    isSensitive?: boolean
+  ): Promise<Category[]> {
+    return requestJson('/api/categories', {
+      method: 'POST',
+      body: { name, shortCode, color, isSensitive },
+    });
+  },
+
+  updateCategory(
+    id: number,
+    name: string,
+    shortCode: string,
+    color: string,
+    isSensitive?: boolean
+  ): Promise<Category[]> {
+    return requestJson(`/api/categories/${id}`, {
+      method: 'PUT',
+      body: { name, shortCode, color, isSensitive },
+    });
+  },
+
+  deleteCategory(id: number): Promise<Category[]> {
+    return requestJson(`/api/categories/${id}`, { method: 'DELETE' });
+  },
+
+  reorderCategories(orderedIds: number[]): Promise<Category[]> {
+    return requestJson('/api/categories/reorder', {
+      method: 'POST',
+      body: { orderedIds },
+    });
+  },
+
+  // Admin User Management
+  listUsers(): Promise<CloudUser[]> {
+    return requestJson('/api/admin/users');
+  },
+
+  createUser(payload: {
+    username: string;
+    password: string;
+    displayName: string;
+    jobRole?: string;
+    role: UserRole;
+    visibility: UserVisibility;
+    canEditSelf?: boolean;
+    mustChangePassword?: boolean;
+    personId?: number | null;
+    defaultVacationDays?: number;
+  }): Promise<{ users: CloudUser[]; people: Person[] }> {
+    return requestJson('/api/admin/users', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateUser(
+    id: number,
+    payload: {
+      role?: UserRole;
+      visibility?: UserVisibility;
+      canEditSelf?: boolean;
+      isActive?: boolean;
+      personId?: number | null;
+    }
+  ): Promise<{ users: CloudUser[] }> {
+    return requestJson(`/api/admin/users/${id}`, {
+      method: 'PUT',
+      body: payload,
+    });
+  },
+
+  resetUserPassword(
+    id: number,
+    newPassword: string,
+    mustChangePassword = true
+  ): Promise<{ ok: boolean }> {
+    return requestJson(`/api/admin/users/${id}/reset-password`, {
+      method: 'POST',
+      body: { newPassword, mustChangePassword },
+    });
+  },
+
+  deleteUser(id: number): Promise<{ users: CloudUser[] }> {
+    return requestJson(`/api/admin/users/${id}`, { method: 'DELETE' });
+  },
+};

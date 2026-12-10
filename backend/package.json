@@ -1,0 +1,21 @@
+{
+  "name": "dienstplan-backend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.1",
+    "@cloudflare/workers-types": "^4.20260401.0",
+    "cf": "^1.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^7.3.8",
+    "vitest": "^3.0.4"
+  }
+}
