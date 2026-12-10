@@ -24,6 +24,7 @@ import {
   computePersonVacationSummary,
   daysInMonth,
   escapeHtml,
+  findNextVacationBlock,
   formatDaysDe,
   formatGermanShortDate,
   formatIsoDate,
@@ -32,6 +33,7 @@ import {
   getTodayIso,
   getWeekdayIndex,
   isConfirmedVacationCategory,
+  isHalfDayEntry,
   isPlannedTentativeVacationCategory,
   isRegularVacationCategory,
   isWeekend,
@@ -172,9 +174,9 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
       );
       const summaryBadge =
         monthVacCount > 0 && vacCat
-          ? `<span class="summary-pill" title="Urlaub im ${MONTH_NAMES_DE[m - 1]}: ${monthVacCount} Tage"><span class="summary-dot" style="background:${vacCat.color}"></span><span>${escapeHtml(vacCat.shortCode)} ${monthVacCount}</span></span>`
+          ? `<span class="summary-pill" title="Urlaub im ${MONTH_NAMES_DE[m - 1]}: ${formatDaysDe(monthVacCount)} ${monthVacCount === 1 ? 'Tag' : 'Tage'}"><span class="summary-dot" style="background:${vacCat.color}"></span><span>${escapeHtml(vacCat.shortCode)} ${formatDaysDe(monthVacCount)}</span></span>`
           : mStats.totalDays > 0
-          ? `<span style="font-size:10.5px;color:var(--text-secondary);font-weight:600">${mStats.totalDays} T</span>`
+          ? `<span style="font-size:10.5px;color:var(--text-secondary);font-weight:600">${formatDaysDe(mStats.totalDays)} T</span>`
           : `<span style="color:var(--text-tertiary);font-size:11px">–</span>`;
 
       let dayTds = '';
@@ -191,6 +193,7 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
         const isToday = iso === todayIso;
         const entry = store.getEntry(selectedPerson.id, iso);
         const cat = entry ? store.getCategory(entry.categoryId) : undefined;
+        const isHalf = isHalfDayEntry(entry);
         const hasNote = Boolean(entry && entry.note.trim().length > 0);
 
         const cls = [
@@ -211,11 +214,11 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
         ];
         if (hol) tooltipParts.push(`Feiertag: ${hol.name}`);
         if (sf) tooltipParts.push(`Schulferien: ${sf.name} (${formatSchoolHolidayRange(sf, year)})`);
-        if (cat) tooltipParts.push(`Status: ${cat.name} (${cat.shortCode})`);
+        if (cat) tooltipParts.push(`Status: ${cat.name} (${cat.shortCode})${isHalf ? ' · Halber Tag (0,5)' : ''}`);
         if (hasNote) tooltipParts.push(`Notiz: ${entry!.note}`);
 
         const inner = cat
-          ? `<span class="status-chip" style="background:${cat.color};color:${getContrastTextColor(cat.color)};font-size:9.8px">${escapeHtml(cat.shortCode)}</span>`
+          ? `<span class="status-chip ${isHalf ? 'half-day' : ''}" style="background:${cat.color};color:${getContrastTextColor(cat.color)};font-size:9.8px">${escapeHtml(cat.shortCode)}${isHalf ? '<span class="half-badge">½</span>' : ''}</span>`
           : hol
           ? `<span style="font-size:9px;font-weight:700;color:var(--holiday-color)">FT</span>`
           : isToday
@@ -316,10 +319,65 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
             <span class="summary-dot" style="background:${category.color}"></span>
             <span>${escapeHtml(category.name)}</span>
           </span>
-          <span class="vac-row-val" style="${count === 0 ? 'color:var(--text-tertiary);font-weight:500' : ''}">${count} ${count === 1 ? 'Tag' : 'Tage'}</span>
+          <span class="vac-row-val" style="${count === 0 ? 'color:var(--text-tertiary);font-weight:500' : ''}">${formatDaysDe(count)} ${count === 1 ? 'Tag' : 'Tage'}</span>
         </div>`
       )
       .join('');
+
+    const nextVac = findNextVacationBlock(selectedPerson.id, categories, entries, todayIso);
+    const nextVacHtml = nextVac
+      ? (() => {
+          const rangeLabel =
+            nextVac.startDate === nextVac.endDate
+              ? formatGermanShortDate(nextVac.startDate)
+              : `${formatGermanShortDate(nextVac.startDate)} – ${formatGermanShortDate(nextVac.endDate)}`;
+          const badgeText = nextVac.isOngoing
+            ? 'Aktuell im Urlaub'
+            : nextVac.daysUntilStart === 0
+            ? 'Heute!'
+            : nextVac.daysUntilStart === 1
+            ? 'Morgen!'
+            : `In ${nextVac.daysUntilStart} Tagen`;
+          return `
+            <button type="button" class="next-vac-box ${nextVac.isOngoing ? 'is-ongoing' : ''}" data-open-month="${nextVac.startMonth}" title="Zum ${MONTH_NAMES_DE[nextVac.startMonth - 1]} springen">
+              <div class="next-vac-top">
+                <span class="next-vac-badge">${escapeHtml(badgeText)}</span>
+                <span class="next-vac-days">${formatDaysDe(nextVac.vacationDays)} ${nextVac.vacationDays === 1 ? 'Tag' : 'Tage'}${nextVac.isTentativeOnly ? ' · geplant' : ''}</span>
+              </div>
+              <div class="next-vac-range">${escapeHtml(rangeLabel)}</div>
+            </button>
+          `;
+        })()
+      : `<div class="next-vac-empty">Noch kein kommender Urlaub in ${year} eingetragen.</div>`;
+
+    const yearPrefix = `${String(year).padStart(4, '0')}-`;
+    const personYearNotes = entries
+      .filter(
+        (e) =>
+          e.personId === selectedPerson.id &&
+          e.date.startsWith(yearPrefix) &&
+          e.note.trim().length > 0
+      )
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const yearNotesHtml =
+      personYearNotes.length > 0
+        ? `<div class="year-notes-list">
+            ${personYearNotes
+              .map((ne) => {
+                const m = Number(ne.date.slice(5, 7));
+                const nCat = store.getCategory(ne.categoryId);
+                return `
+                  <button type="button" class="year-note-row" data-open-month="${m}" title="Zum ${MONTH_NAMES_DE[m - 1]} springen">
+                    <span class="year-note-date">${formatGermanShortDate(ne.date)}</span>
+                    ${nCat ? `<span class="summary-dot" style="background:${nCat.color};flex-shrink:0"></span>` : ''}
+                    <span class="year-note-text">${escapeHtml(ne.note)}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>`
+        : `<div class="next-vac-empty">Keine Tagesnotizen in ${year} vorhanden.</div>`;
 
     // --- Column 3 (Bottom Card): Statutory Public Holidays & Bridge-Day Tips ---
     const holidayColHtml = yearHolidays
@@ -413,7 +471,7 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
                 <span class="summary-dot" style="background:${confirmedCat?.color ?? '#10B981'}"></span>
                 <span>Fest verplant (${escapeHtml(confirmedCode)})</span>
               </span>
-              <span class="vac-row-val">− ${vacSummary.confirmedVacationDays} ${vacSummary.confirmedVacationDays === 1 ? 'Tag' : 'Tage'}</span>
+              <span class="vac-row-val">− ${formatDaysDe(vacSummary.confirmedVacationDays)} ${vacSummary.confirmedVacationDays === 1 ? 'Tag' : 'Tage'}</span>
             </div>
 
             <div class="vac-row">
@@ -421,13 +479,13 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
                 <span class="summary-dot" style="background:${tentativeCat?.color ?? '#84CC16'}"></span>
                 <span>Geplant (${escapeHtml(tentativeCode)})</span>
               </span>
-              <span class="vac-row-val">− ${vacSummary.tentativeVacationDays} ${vacSummary.tentativeVacationDays === 1 ? 'Tag' : 'Tage'}</span>
+              <span class="vac-row-val">− ${formatDaysDe(vacSummary.tentativeVacationDays)} ${vacSummary.tentativeVacationDays === 1 ? 'Tag' : 'Tage'}</span>
             </div>
       `
       : `
             <div class="vac-row">
               <span class="vac-row-label">Schon verplant (${escapeHtml(vacCodesLabel)})</span>
-              <span class="vac-row-val">− ${vacSummary.plannedVacationDays} ${vacSummary.plannedVacationDays === 1 ? 'Tag' : 'Tage'}</span>
+              <span class="vac-row-val">− ${formatDaysDe(vacSummary.plannedVacationDays)} ${vacSummary.plannedVacationDays === 1 ? 'Tag' : 'Tage'}</span>
             </div>
       `;
 
@@ -482,7 +540,7 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
           <div style="padding:8px 10px;overflow-y:auto;flex:1">
             ${
               yearBottomTab === 'overview'
-                ? `<div class="year-bottom-split">
+                ? `<div class="year-bottom-split year-bottom-split-3">
                     <div class="year-bottom-col">
                       <div class="year-bottom-col-title" style="color:var(--holiday-color)">
                         <span>Gesetzliche Feiertage (rot)</span>
@@ -499,6 +557,17 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
                         yearSchoolHolidays.length > 0
                           ? `<div class="school-holiday-list">${schoolColHtml}</div>`
                           : schoolEmptyNote
+                      }
+                    </div>
+                    <div class="year-bottom-col year-bottom-col-bridge">
+                      <div class="year-bottom-col-title" style="color:#059669">
+                        <span>Brückentage-Tipps</span>
+                        <span>${bridgeTips.length}</span>
+                      </div>
+                      ${
+                        bridgeTips.length > 0
+                          ? `<div class="bridge-tips-compact-list">${bridgeTipsHtml}</div>`
+                          : `<div style="font-size:11.5px;color:var(--text-secondary);padding:4px">Keine Brückentage in ${year}.</div>`
                       }
                     </div>
                   </div>`
@@ -581,7 +650,7 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
               <span>Sonderurlaub</span>
               <span class="summary-pill">
                 <span class="summary-dot" style="background:#8B5CF6"></span>
-                <span>${vacSummary.specialLeaveDays} ${vacSummary.specialLeaveDays === 1 ? 'Tag' : 'Tage'}</span>
+                <span>${formatDaysDe(vacSummary.specialLeaveDays)} ${vacSummary.specialLeaveDays === 1 ? 'Tag' : 'Tage'}</span>
               </span>
             </div>
 
@@ -603,9 +672,22 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
             />
           </div>
 
-          <div style="display:flex;flex-direction:column;gap:5px">
+          <div style="display:flex;flex-direction:column;gap:5px;padding-bottom:9px;border-bottom:1px solid var(--border-grid)">
             <div class="vac-section-head"><span>Weitere Einträge ${year}</span></div>
             ${otherRowsHtml}
+          </div>
+
+          <div class="vac-extra-section">
+            <div class="vac-section-head"><span>Nächster Urlaub</span></div>
+            ${nextVacHtml}
+          </div>
+
+          <div class="vac-extra-section">
+            <div class="vac-section-head">
+              <span>Tagesnotizen ${year}</span>
+              <span style="font-size:11px;color:var(--text-tertiary)">${personYearNotes.length}</span>
+            </div>
+            ${yearNotesHtml}
           </div>
         </div>
       </div>
@@ -793,7 +875,7 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
       return `
         <button type="button" class="team-vac-chip" data-focus-person="${p.id}" title="Klicken, um das Urlaubskonto von ${escapeHtml(p.name)} zu bearbeiten">
           <strong>${escapeHtml(p.name)}${p.isSelf ? ' (Ich)' : ''}</strong>
-          <span style="color:var(--text-secondary)">Verplant: ${vs.plannedVacationDays}/${formatDaysDe(vs.totalAvailableDays)}</span>
+          <span style="color:var(--text-secondary)">Verplant: ${formatDaysDe(vs.plannedVacationDays)}/${formatDaysDe(vs.totalAvailableDays)}</span>
           <span style="font-weight:700;color:${remColor}">Rest: ${formatDaysDe(vs.remainingVacationDays)} T</span>
         </button>
       `;
@@ -852,6 +934,7 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
           const isToday = iso === todayIso;
           const entry = store.getEntry(person.id, iso);
           const cat = entry ? store.getCategory(entry.categoryId) : undefined;
+          const isHalf = isHalfDayEntry(entry);
           const hasNote = Boolean(entry && entry.note.trim().length > 0);
           const cls = [
             'day-cell',
@@ -864,9 +947,9 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
             .filter(Boolean)
             .join(' ');
           cells += `<td class="${cls}" data-person-id="${person.id}" data-date="${iso}" title="${escapeHtml(
-            `${person.name} · ${formatGermanShortDate(iso)}${year}${hol ? ` · Feiertag: ${hol.name}` : ''}${sf ? ` · Schulferien: ${sf.name}` : ''}${cat ? ` · ${cat.name}` : ''}${hasNote ? `\n${entry!.note}` : ''}`
+            `${person.name} · ${formatGermanShortDate(iso)}${year}${hol ? ` · Feiertag: ${hol.name}` : ''}${sf ? ` · Schulferien: ${sf.name}` : ''}${cat ? ` · ${cat.name}${isHalf ? ' (0,5 Tag)' : ''}` : ''}${hasNote ? `\n${entry!.note}` : ''}`
           )}">
-            ${cat ? `<span class="status-chip" style="background:${cat.color};color:${getContrastTextColor(cat.color)}">${escapeHtml(cat.shortCode)}</span>` : ''}
+            ${cat ? `<span class="status-chip ${isHalf ? 'half-day' : ''}" style="background:${cat.color};color:${getContrastTextColor(cat.color)}">${escapeHtml(cat.shortCode)}${isHalf ? '<span class="half-badge">½</span>' : ''}</span>` : ''}
             ${hasNote ? '<span class="note-corner"></span>' : ''}
           </td>`;
         }

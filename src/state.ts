@@ -60,6 +60,7 @@ export interface StoreState {
   yearViewScope: YearViewScope;
   yearViewPersonId: number | null;
   activeBrush: number | 'erase';
+  halfDayBrush: boolean;
   workdaysOnly: boolean;
 
   undoStack: HistoryStep[];
@@ -116,6 +117,7 @@ class AppStore {
       yearViewScope: 'person',
       yearViewPersonId: null,
       activeBrush: 'erase',
+      halfDayBrush: false,
       workdaysOnly: true,
 
       undoStack: [],
@@ -526,6 +528,11 @@ class AppStore {
     this.emit();
   }
 
+  setHalfDayBrush(enabled: boolean): void {
+    this.state.halfDayBrush = enabled;
+    this.emit();
+  }
+
   async setWorkdaysOnly(enabled: boolean): Promise<void> {
     this.state.workdaysOnly = enabled;
     this.emit();
@@ -700,11 +707,18 @@ class AppStore {
         const prev = lookupMap.get(entryKey(item.personId, item.date));
         const prevCat = prev?.categoryId ?? null;
         const prevNote = prev?.note ?? '';
+        const prevFrac = prev?.dayFraction ?? 1;
         const nextCat = item.categoryId;
         const nextNote =
           item.note !== undefined && item.note !== null ? item.note.trim() : prevNote;
+        const nextFrac =
+          item.dayFraction !== undefined && item.dayFraction !== null
+            ? item.dayFraction
+            : nextCat === null
+            ? 1
+            : prevFrac;
 
-        if (prevCat !== nextCat || prevNote !== nextNote) {
+        if (prevCat !== nextCat || prevNote !== nextNote || prevFrac !== nextFrac) {
           anyChanged = true;
         }
         before.push({
@@ -712,12 +726,14 @@ class AppStore {
           date: item.date,
           categoryId: prevCat,
           note: prevNote,
+          dayFraction: prevFrac,
         });
         after.push({
           personId: item.personId,
           date: item.date,
           categoryId: nextCat,
           note: nextNote,
+          dayFraction: nextFrac,
         });
       }
     }

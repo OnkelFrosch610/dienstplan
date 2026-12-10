@@ -102,6 +102,7 @@ export interface Entry {
   date: string; // YYYY-MM-DD
   categoryId: number | null;
   note: string;
+  dayFraction?: number; // 0.5 or 1
 }
 
 export interface BatchEntryInput {
@@ -109,6 +110,7 @@ export interface BatchEntryInput {
   date: string;
   categoryId: number | null;
   note?: string | null;
+  dayFraction?: number | null;
 }
 
 export interface AppBootstrapPayload {

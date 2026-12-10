@@ -14,6 +14,7 @@ import {
 } from './components/modals';
 import { renderMonthView } from './components/monthView';
 import { closeNotePopover } from './components/notePopover';
+import { openSearchModal } from './components/searchModal';
 import { openSeriesModal } from './components/seriesModal';
 import { renderStatsView } from './components/statsPanel';
 import { renderBrushBar, renderToolbar } from './components/toolbar';
@@ -79,6 +80,7 @@ function renderApp(): void {
     onOpenSettings: openSettingsModal,
     onOpenCategories: openCategoriesModal,
     onOpenAdminUsers: openAdminUsersModal,
+    onOpenSearch: openSearchModal,
   });
   appRoot.appendChild(toolbar);
 
@@ -146,6 +148,14 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   if (e.key === 'Escape') {
     closeNotePopover();
     closeActiveModal();
+    return;
+  }
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (store.state.authScreen === 'none') {
+      openSearchModal();
+    }
     return;
   }
 

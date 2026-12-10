@@ -28,15 +28,16 @@ Fertige Installationspakete stehen unter **[Releases](../../releases)** zum kost
 - **Hybrid-Modus (Privat & Betrieblich):**
   - **Privat (100 % offline):** Lokale Einzeldatei-SQLite-Datenbank mit frei wählbarem Speicherort (z. B. iCloud Drive, OneDrive, Nextcloud, NAS) sowie automatischen Tages-Backups (rotierend, letzte 7 Tage) + 1-Klick-Backup & Wiederherstellung.
   - **Betrieblich (Cloud-Modus):** Optionales, selbst hostbares **Cloudflare Workers + D1 (EU)** Backend mit Benutzername + Passwort, Admin-Benutzerverwaltung und pro Mitarbeiter einstellbaren Rechten (z. B. *Nur eigener Plan* oder *Team lesend mit automatischer DSGVO-Maskierung sensibler Kategorien wie „Krank“ als neutrales „Abwesend“*).
-- **Natives Design (Light & Dark Mode):** Passt sich automatisch dem Systemdesign an (oder manuell umschaltbar) inkl. Tastenkürzeln (`⌘/Strg+Z` Rückgängig, `⇧⌘/Strg+Z` Wiederholen, `⌘/Strg+P` PDF/Drucken, `⌘/Strg+E` `.ics`-Export, `⌘/Strg+,` Einstellungen, `1–9` Statuswahl, `0` Leeren).
+- **Natives & voll-responsives Design (Light & Dark Mode):** Passt sich automatisch dem Systemdesign und jeder Bildschirm- oder Fenstergröße an – vom kleinen Split-Fenster (kompakte Icon-Leiste) bis zu 1440p/4K-Monitoren (3-Spalten-Übersicht für Feiertage, Schulferien & Brückentage) inkl. Tastenkürzeln (`⌘/Strg+K` Schnellsuche, `⌘/Strg+Z` Rückgängig, `⇧⌘/Strg+Z` Wiederholen, `⌘/Strg+P` PDF/Drucken, `⌘/Strg+E` `.ics`-Export, `⌘/Strg+,` Einstellungen, `1–9` Statuswahl, `0` Leeren).
 - **Kalenderwochen (`KW 1–53`), Feiertage & Schulferien (alle 16 deutschen Bundesländer):**
   - Automatische Offline-Berechnung aller gesetzlichen Feiertage (`date-holidays`, rot markiert).
   - Offizielle KMK-**Schulferien (2024–2030)** für alle 16 Bundesländer komplett offline (Bernstein/Gold markiert) – direkt im Kalender, in der Jahresübersicht und optional als Filter im Serien-/KW-Planer.
-- **Schnelle Eingabe, „Nur Werktage“ & Serien-/KW-Planer:**
-  - Klicken, Ziehen über ganze Wochen und `Shift + Klick` für Bereiche; optionaler **Nur Werktage**-Schalter überspringt Wochenenden, Feiertage und betriebliche Feiertage (`BFT`).
+- **Schnelle Eingabe, Halbe Tage (`0,5`), „Nur Werktage“ & Serien-/KW-Planer:**
+  - Klicken, Ziehen über ganze Wochen und `Shift + Klick` für Bereiche; optionaler **½ Halber Tag**-Schalter (ideal für Heiligabend, Silvester oder halbe Urlaubstage mit automatischer `0,5`-Berechnung in Urlaubskonto, Statistik & PDF) sowie **Nur Werktage**-Schalter (überspringt Wochenenden, Feiertage und `BFT`).
   - **Serien- & Kalenderwochen-Planer** (z. B. für Berufsschule): unterstützt Wechselwochen (A/B), jede Woche gleich oder rein manuelles Anklicken pro einzelner Kalenderwoche – inklusive optionalem Auslassen von Feiertagen und Schulferien.
-- **Urlaubskonto (`U` vs. `GU`), Block-Bestätigung & Brückentags-Finder:**
-  - Live-Urlaubskonto mit Jahresanspruch, Vorjahresübertrag, zweistufiger Trennung von festem `Urlaub (U)` und `Geplantem Urlaub (GU)`, 1-Klick-Bestätigung ganzer `GU`-Blöcke im Rechtsklick-Popover, Sonderurlaub-Genehmigungsstatus sowie automatischem **Brückentags-Finder** mit 1-Klick-Einplanung.
+- **Urlaubskonto (`U` vs. `GU`), Nächster Urlaub, Jahresnotizen & Brückentags-Finder:**
+  - Live-Urlaubskonto mit Jahresanspruch, Vorjahresübertrag, zweistufiger Trennung von festem `Urlaub (U)` und `Geplantem Urlaub (GU)`, 1-Klick-Bestätigung ganzer `GU`-Blöcke im Rechtsklick-Popover, Sonderurlaub-Genehmigungsstatus, Countdown zum nächsten Urlaub, klickbarer Jahresnotizen-Liste sowie automatischem **Brückentags-Finder** mit 1-Klick-Einplanung.
+- **Globale Schnellsuche (`⌘K` / `Strg+K`):** Findet offline in Echtzeit Tagesnotizen, gesetzliche Feiertage, Schulferien, Personen und Einträge und springt direkt in den passenden Monat.
 - **DIN-A4-Querformat PDF-Export, Druck & Kalender-Export (`.ics`):**
   - Vektor-PDF im DIN-A4-Querformat (`@page { size: A4 landscape; }`) für Einzelmonat oder Jahresübersicht („Nur Ich“ oder Team).
   - RFC-5545-konformer `.ics`-Export für Apple Kalender, Outlook, Google Calendar & Thunderbird.

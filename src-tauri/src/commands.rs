@@ -840,12 +840,14 @@ mod tests {
                     date: "2026-07-06".to_string(),
                     category_id: Some(urlaub.id),
                     note: Some("Sommerurlaub".to_string()),
+                    day_fraction: Some(1.0),
                 },
                 BatchEntryInput {
                     person_id: p.id,
                     date: "2026-07-07".to_string(),
                     category_id: Some(urlaub.id),
                     note: None,
+                    day_fraction: Some(0.5),
                 },
             ])
             .unwrap();

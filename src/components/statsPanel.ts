@@ -55,7 +55,7 @@ export function renderStatsView(onAddPerson: () => void): HTMLElement {
           <span class="brush-swatch" style="background:${cat.color};color:${getContrastTextColor(cat.color)}">${escapeHtml(cat.shortCode)}</span>
           <span>${escapeHtml(cat.name)}</span>
         </div>
-        <div class="stat-kpi-value">${teamTotalsByCat[cat.id] ?? 0} <span style="font-size:12px;font-weight:500;color:var(--text-tertiary)">Tage</span></div>
+        <div class="stat-kpi-value">${formatDaysDe(teamTotalsByCat[cat.id] ?? 0)} <span style="font-size:12px;font-weight:500;color:var(--text-tertiary)">Tage</span></div>
       </div>`
       )
       .join('') +
@@ -137,11 +137,11 @@ export function renderStatsView(onAddPerson: () => void): HTMLElement {
           ${categories
             .map((cat) => {
               const cnt = row.countsByCategory[cat.id] ?? 0;
-              return `<td style="${cnt === 0 ? 'color:var(--text-tertiary)' : 'font-weight:600'}">${cnt}</td>`;
+              return `<td style="${cnt === 0 ? 'color:var(--text-tertiary)' : 'font-weight:600'}">${formatDaysDe(cnt)}</td>`;
             })
             .join('')}
           <td style="font-size:11.5px;font-weight:600;color:${suColor}" title="${escapeHtml(vac.specialLeaveNote)}">${escapeHtml(suLabel)}</td>
-          <td style="font-weight:700">${row.totalDays}</td>
+          <td style="font-weight:700">${formatDaysDe(row.totalDays)}</td>
           <td><div class="dist-bar">${distSegments}</div></td>
         </tr>
       `;
@@ -191,9 +191,9 @@ export function renderStatsView(onAddPerson: () => void): HTMLElement {
             <td>Summe Team (${people.length})</td>
             <td>${formatDaysDe(totalAllowance)}</td>
             <td>${formatDaysDe(totalRemainingVac)}</td>
-            ${categories.map((cat) => `<td>${teamTotalsByCat[cat.id] ?? 0}</td>`).join('')}
+            ${categories.map((cat) => `<td>${formatDaysDe(teamTotalsByCat[cat.id] ?? 0)}</td>`).join('')}
             <td>–</td>
-            <td>${grandTotal}</td>
+            <td>${formatDaysDe(grandTotal)}</td>
             <td></td>
           </tr>
         </tfoot>

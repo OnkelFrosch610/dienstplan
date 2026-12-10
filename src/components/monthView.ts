@@ -26,6 +26,7 @@ import {
   getIsoWeekNumber,
   getTodayIso,
   getWeekdayIndex,
+  isHalfDayEntry,
   isWeekend,
 } from '../utils';
 import { bindCalendarGridInteractions } from './dragPaint';
@@ -193,7 +194,7 @@ export function renderMonthView(callbacks: MonthViewCallbacks): HTMLElement {
         prevYearRemaining[person.id]
       );
       const remBadgeColor = pVac.remainingVacationDays < 0 ? 'var(--danger)' : '#059669';
-      const vacRestBadge = `<span class="summary-pill" title="Resturlaub ${year}: ${formatDaysDe(pVac.remainingVacationDays)} von ${formatDaysDe(pVac.totalAvailableDays)} Tagen verfügbar (Verplant: ${pVac.plannedVacationDays})" style="color:${remBadgeColor};font-weight:700">Rest ${formatDaysDe(pVac.remainingVacationDays)}</span>`;
+      const vacRestBadge = `<span class="summary-pill" title="Resturlaub ${year}: ${formatDaysDe(pVac.remainingVacationDays)} von ${formatDaysDe(pVac.totalAvailableDays)} Tagen verfügbar (Verplant: ${formatDaysDe(pVac.plannedVacationDays)})" style="color:${remBadgeColor};font-weight:700">Rest ${formatDaysDe(pVac.remainingVacationDays)}</span>`;
       const topBadges =
         vacRestBadge +
         categories
@@ -202,7 +203,7 @@ export function renderMonthView(callbacks: MonthViewCallbacks): HTMLElement {
           .slice(0, 2)
           .map(
             (x) =>
-              `<span class="summary-pill" title="${escapeHtml(x.cat.name)} im Jahr ${year}: ${x.count} Tage"><span class="summary-dot" style="background:${x.cat.color}"></span><span>${escapeHtml(x.cat.shortCode)} ${x.count}</span></span>`
+              `<span class="summary-pill" title="${escapeHtml(x.cat.name)} im Jahr ${year}: ${formatDaysDe(x.count)} Tage"><span class="summary-dot" style="background:${x.cat.color}"></span><span>${escapeHtml(x.cat.shortCode)} ${formatDaysDe(x.count)}</span></span>`
           )
           .join('');
 
@@ -227,17 +228,18 @@ export function renderMonthView(callbacks: MonthViewCallbacks): HTMLElement {
           .filter(Boolean)
           .join(' ');
 
+        const isHalf = isHalfDayEntry(entry);
         const kw = getIsoWeekNumber(year, month, d);
         const tooltipParts: string[] = [
           `${person.name} · ${formatGermanShortDate(iso)}${year} (KW ${kw})`,
         ];
         if (hol) tooltipParts.push(`Feiertag: ${hol.name}`);
         if (sf) tooltipParts.push(`Schulferien: ${sf.name} (${formatSchoolHolidayRange(sf, year)})`);
-        if (cat) tooltipParts.push(`Status: ${cat.name} (${cat.shortCode})`);
+        if (cat) tooltipParts.push(`Status: ${cat.name} (${cat.shortCode})${isHalf ? ' · Halber Tag (0,5)' : ''}`);
         if (hasNote) tooltipParts.push(`Notiz: ${entry!.note}`);
 
         const chipHtml = cat
-          ? `<span class="status-chip" style="background:${cat.color};color:${getContrastTextColor(cat.color)}">${escapeHtml(cat.shortCode)}</span>`
+          ? `<span class="status-chip ${isHalf ? 'half-day' : ''}" style="background:${cat.color};color:${getContrastTextColor(cat.color)}">${escapeHtml(cat.shortCode)}${isHalf ? '<span class="half-badge">½</span>' : ''}</span>`
           : '';
 
         cellsHtml += `<td class="${tdClasses}" data-person-id="${person.id}" data-date="${iso}" title="${escapeHtml(tooltipParts.join('\n'))}">

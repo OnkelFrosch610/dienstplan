@@ -45,6 +45,7 @@ pub struct Entry {
     pub date: String,
     pub category_id: Option<i64>,
     pub note: String,
+    pub day_fraction: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -55,6 +56,8 @@ pub struct BatchEntryInput {
     pub category_id: Option<i64>,
     /// None = keep existing note (used by brush painting); Some(s) = overwrite note
     pub note: Option<String>,
+    /// None = keep existing fraction (or default 1.0); Some(0.5 | 1.0) = explicit half/full day
+    pub day_fraction: Option<f64>,
 }
 
 pub struct Database {
@@ -180,6 +183,34 @@ impl Database {
                     [],
                 )
                 .map_err(|e| format!("Fehler bei Migration von default_vacation_days: {e}"))?;
+        }
+
+        // Safe migration for existing databases: add day_fraction (0.5 / 1.0) to entries if missing
+        let has_day_fraction: bool = {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(entries);")
+                .map_err(|e| format!("Fehler bei Schema-Prüfung (entries): {e}"))?;
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("Fehler bei Spalten-Prüfung (entries): {e}"))?;
+            let mut found = false;
+            for c in cols.flatten() {
+                if c == "day_fraction" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+
+        if !has_day_fraction {
+            self.conn
+                .execute(
+                    "ALTER TABLE entries ADD COLUMN day_fraction REAL NOT NULL DEFAULT 1.0;",
+                    [],
+                )
+                .map_err(|e| format!("Fehler bei Migration von day_fraction: {e}"))?;
         }
 
         Ok(())
@@ -641,7 +672,7 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, person_id, date, category_id, note
+                "SELECT id, person_id, date, category_id, note, COALESCE(day_fraction, 1.0)
                  FROM entries
                  WHERE date LIKE ?1
                  ORDER BY date ASC, person_id ASC",
@@ -656,6 +687,7 @@ impl Database {
                     date: row.get(2)?,
                     category_id: row.get(3)?,
                     note: row.get(4)?,
+                    day_fraction: normalize_day_fraction(row.get(5)?),
                 })
             })
             .map_err(|e| format!("Fehler beim Lesen der Einträge: {e}"))?;
@@ -684,7 +716,7 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, person_id, date, category_id, note
+                "SELECT id, person_id, date, category_id, note, COALESCE(day_fraction, 1.0)
                  FROM entries
                  WHERE date >= ?1 AND date <= ?2
                  ORDER BY date ASC, person_id ASC",
@@ -699,6 +731,7 @@ impl Database {
                     date: row.get(2)?,
                     category_id: row.get(3)?,
                     note: row.get(4)?,
+                    day_fraction: normalize_day_fraction(row.get(5)?),
                 })
             })
             .map_err(|e| format!("Fehler beim Lesen des Datumsbereichs: {e}"))?;
@@ -759,19 +792,30 @@ impl Database {
         let mut updated_entries = Vec::new();
 
         for item in items {
-            let existing_note: String = tx
+            let (existing_note, existing_frac): (String, f64) = tx
                 .query_row(
-                    "SELECT note FROM entries WHERE person_id = ?1 AND date = ?2",
+                    "SELECT note, COALESCE(day_fraction, 1.0) FROM entries WHERE person_id = ?1 AND date = ?2",
                     params![item.person_id, item.date],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(|e| format!("Fehler beim Lesen bestehender Notiz: {e}"))?
-                .unwrap_or_default();
+                .unwrap_or_else(|| (String::new(), 1.0));
 
             let final_note = match &item.note {
                 Some(n) => n.trim().to_string(),
                 None => existing_note,
+            };
+
+            let final_fraction = match item.day_fraction {
+                Some(f) => normalize_day_fraction(f),
+                None => {
+                    if item.category_id.is_none() {
+                        1.0
+                    } else {
+                        normalize_day_fraction(existing_frac)
+                    }
+                }
             };
 
             if item.category_id.is_none() && final_note.is_empty() {
@@ -782,18 +826,25 @@ impl Database {
                 .map_err(|e| format!("Fehler beim Entfernen des Eintrags: {e}"))?;
             } else {
                 tx.execute(
-                    "INSERT INTO entries (person_id, date, category_id, note)
-                     VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO entries (person_id, date, category_id, note, day_fraction)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(person_id, date) DO UPDATE SET
                        category_id = excluded.category_id,
-                       note = excluded.note",
-                    params![item.person_id, item.date, item.category_id, final_note],
+                       note = excluded.note,
+                       day_fraction = excluded.day_fraction",
+                    params![
+                        item.person_id,
+                        item.date,
+                        item.category_id,
+                        final_note,
+                        final_fraction
+                    ],
                 )
                 .map_err(|e| format!("Fehler beim Speichern des Eintrags: {e}"))?;
 
                 let entry = tx
                     .query_row(
-                        "SELECT id, person_id, date, category_id, note
+                        "SELECT id, person_id, date, category_id, note, COALESCE(day_fraction, 1.0)
                          FROM entries WHERE person_id = ?1 AND date = ?2",
                         params![item.person_id, item.date],
                         |row| {
@@ -803,6 +854,7 @@ impl Database {
                                 date: row.get(2)?,
                                 category_id: row.get(3)?,
                                 note: row.get(4)?,
+                                day_fraction: normalize_day_fraction(row.get(5)?),
                             })
                         },
                     )
@@ -924,18 +976,27 @@ impl Database {
                 Some(a) => a.annual_days + a.carryover_days,
                 None => person.default_vacation_days,
             };
-            let used = prev_entries
+            let used: f64 = prev_entries
                 .iter()
                 .filter(|e| {
                     e.person_id == person.id
                         && e.category_id.map(|cid| vac_cat_ids.contains(&cid)).unwrap_or(false)
                 })
-                .count() as f64;
-            let remaining = total_avail - used;
+                .map(|e| normalize_day_fraction(e.day_fraction))
+                .sum();
+            let remaining = ((total_avail - used) * 100.0).round() / 100.0;
             result.insert(person.id, remaining);
         }
 
         Ok(result)
+    }
+}
+
+fn normalize_day_fraction(val: f64) -> f64 {
+    if (val - 0.5).abs() < 0.01 {
+        0.5
+    } else {
+        1.0
     }
 }
 
@@ -1003,9 +1064,12 @@ mod tests {
             date: "2026-05-04".to_string(),
             category_id: Some(cats[1].id),
             note: Some("Flug gebucht".to_string()),
+            day_fraction: Some(0.5),
         }])
         .unwrap();
-        assert_eq!(db.list_entries_for_year(2026).unwrap().len(), 1);
+        let initial = db.list_entries_for_year(2026).unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].day_fraction, 0.5);
 
         // Brush paint without note preserves existing note
         db.set_entries_batch(&[BatchEntryInput {
@@ -1013,11 +1077,13 @@ mod tests {
             date: "2026-05-04".to_string(),
             category_id: Some(cats[0].id),
             note: None,
+            day_fraction: Some(1.0),
         }])
         .unwrap();
         let entries = db.list_entries_for_year(2026).unwrap();
         assert_eq!(entries[0].category_id, Some(cats[0].id));
         assert_eq!(entries[0].note, "Flug gebucht");
+        assert_eq!(entries[0].day_fraction, 1.0);
 
         // Deleting person cascades entries
         db.delete_person(p1.id).unwrap();
@@ -1040,12 +1106,14 @@ mod tests {
                 date: "2026-07-10".to_string(),
                 category_id: Some(custom.id),
                 note: None,
+                day_fraction: None,
             },
             BatchEntryInput {
                 person_id: p.id,
                 date: "2026-07-11".to_string(),
                 category_id: Some(custom.id),
                 note: Some("Workshop in München".to_string()),
+                day_fraction: None,
             },
         ])
         .unwrap();
@@ -1070,7 +1138,7 @@ mod tests {
         let cats = db.list_categories().unwrap();
         let urlaub_id = cats.iter().find(|c| c.short_code == "U").unwrap().id;
 
-        // 2025: 30 annual + 0 carryover, take 28 days -> 2 remaining!
+        // 2025: 30 annual + 0 carryover, take 27 full days + 1 half day (27.5) -> 2.5 remaining!
         db.upsert_vacation_allowance(p.id, 2025, 30.0, 0.0, "approved", "Umzug")
             .unwrap();
         let batch_2025: Vec<BatchEntryInput> = (1..=28)
@@ -1079,12 +1147,13 @@ mod tests {
                 date: format!("2025-08-{d:02}"),
                 category_id: Some(urlaub_id),
                 note: None,
+                day_fraction: Some(if d == 28 { 0.5 } else { 1.0 }),
             })
             .collect();
         db.set_entries_batch(&batch_2025).unwrap();
 
         let prev_rem = db.compute_prev_year_remaining(2025).unwrap();
-        assert_eq!(prev_rem.get(&p.id).copied(), Some(2.0));
+        assert_eq!(prev_rem.get(&p.id).copied(), Some(2.5));
 
         // Upsert 2026 with 2 carryover days
         let list_2026 = db

@@ -1,7 +1,7 @@
 import { getPublicHolidaysMap } from '../holidays';
 import { store } from '../state';
 import type { BatchEntryInput } from '../types';
-import { isWeekend, parseIsoDate } from '../utils';
+import { getEntryDayFraction, isWeekend, parseIsoDate } from '../utils';
 import { openNotePopover } from './notePopover';
 
 export interface CellMeta {
@@ -96,14 +96,18 @@ export function bindCalendarGridInteractions(container: HTMLElement): void {
   const commitRange = (personId: number, d1: string, d2: string, categoryId: number | null) => {
     const cells = highlightRange(personId, d1, d2, categoryId);
     clearPreview();
+    const targetFrac = categoryId === null ? 1 : store.state.halfDayBrush ? 0.5 : 1;
     const batch: BatchEntryInput[] = cells.map((el) => ({
       personId,
       date: el.dataset.date!,
       categoryId,
+      dayFraction: targetFrac,
     }));
     if (batch.length > 0) {
       const cat = categoryId !== null ? store.getCategory(categoryId) : undefined;
-      const actionName = cat ? cat.name : 'Einträge geleert';
+      const actionName = cat
+        ? `${cat.name}${targetFrac === 0.5 ? ' (½ Tag)' : ''}`
+        : 'Einträge geleert';
       void store.setEntriesBatch(batch, {
         label: `${actionName} (${batch.length} ${batch.length === 1 ? 'Tag' : 'Tage'})`,
       });
@@ -141,9 +145,12 @@ export function bindCalendarGridInteractions(container: HTMLElement): void {
     const date = cell.dataset.date!;
     const brush = store.state.activeBrush;
     const existing = store.getEntry(personId, date);
+    const desiredFrac = store.state.halfDayBrush ? 0.5 : 1;
+    const sameCatAndFrac =
+      existing?.categoryId === brush && getEntryDayFraction(existing) === desiredFrac;
 
     const targetCatId: number | null =
-      brush === 'erase' ? null : existing?.categoryId === brush ? null : brush;
+      brush === 'erase' ? null : sameCatAndFrac ? null : brush;
 
     if (
       e.shiftKey &&

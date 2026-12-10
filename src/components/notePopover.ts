@@ -7,6 +7,7 @@ import {
   escapeHtml,
   formatGermanDate,
   getContrastTextColor,
+  getEntryDayFraction,
   getIsoWeekNumber,
   getWeekdayIndex,
   isConfirmedVacationCategory,
@@ -89,6 +90,7 @@ export function openNotePopover(target: NotePopoverTarget): void {
   const schoolHoliday = getSchoolHolidaysMap(year, store.state.federalState).get(target.date);
 
   let selectedCatId: number | null = entry?.categoryId ?? null;
+  let selectedFraction: number = getEntryDayFraction(entry);
 
   const tentativeCatIds = new Set(
     store.state.categories.filter(isPlannedTentativeVacationCategory).map((c) => c.id)
@@ -156,6 +158,13 @@ export function openNotePopover(target: NotePopoverTarget): void {
       <div class="popover-cats" data-cats-box>${renderCatsHtml()}</div>
     </div>
     <div class="form-field">
+      <span class="form-label">Tagesanteil</span>
+      <div class="segmented" style="width:100%;display:grid;grid-template-columns:1fr 1fr" data-frac-box>
+        <button type="button" class="segmented-btn ${selectedFraction === 1 ? 'active' : ''}" data-frac-val="1">Ganzer Tag (1,0)</button>
+        <button type="button" class="segmented-btn ${selectedFraction === 0.5 ? 'active' : ''}" data-frac-val="0.5">Halber Tag (0,5)</button>
+      </div>
+    </div>
+    <div class="form-field">
       <label class="form-label" for="popover-note-input">Notiz (optional)</label>
       <textarea id="popover-note-input" class="field-textarea" placeholder="z. B. Vertretung durch Max, Arzttermin 10 Uhr …">${escapeHtml(entry?.note ?? '')}</textarea>
     </div>
@@ -208,6 +217,15 @@ export function openNotePopover(target: NotePopoverTarget): void {
   };
   bindCatButtons();
 
+  pop.querySelectorAll<HTMLButtonElement>('[data-frac-val]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedFraction = Number(btn.dataset.fracVal) === 0.5 ? 0.5 : 1;
+      pop.querySelectorAll<HTMLButtonElement>('[data-frac-val]').forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.fracVal) === selectedFraction);
+      });
+    });
+  });
+
   pop.querySelector('[data-action="confirm-gu-block"]')?.addEventListener('click', () => {
     if (!confirmedVacCat || tentativeBlockDates.length === 0) return;
     const editedNote = noteInput.value.trim();
@@ -241,6 +259,7 @@ export function openNotePopover(target: NotePopoverTarget): void {
           date: target.date,
           categoryId: selectedCatId,
           note,
+          dayFraction: selectedCatId === null ? 1 : selectedFraction,
         },
       ],
       { label: `${formatGermanDate(target.date)} bearbeitet` }

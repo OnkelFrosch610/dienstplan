@@ -304,6 +304,7 @@ async function handleApi(
 
   // ---------- Bootstrap & Year Data ----------
   if (method === 'GET' && path === '/api/bootstrap') {
+    await ensureSchema(db);
     const year = parseYear(url.searchParams.get('year'));
     await seedDefaultCategoriesIfEmpty(db);
     const [settings, people, allCats] = await Promise.all([

@@ -23,10 +23,12 @@ import type { Category, Entry, Person } from '../types';
 import {
   computePersonVacationSummary,
   computeYearlyStats,
+  findNextVacationBlock,
   formatDaysDe,
   getIsoWeekInfo,
   getIsoWeekNumber,
   isConfirmedVacationCategory,
+  isHalfDayEntry,
   isPlannedTentativeVacationCategory,
 } from '../utils';
 
@@ -421,5 +423,76 @@ describe('German School Holidays (Schulferien, offline KMK data)', () => {
     const heJan = getSchoolHolidaysForMonth(2026, 1, 'HE');
     expect(heJan).toHaveLength(1);
     expect(formatSchoolHolidayRange(heJan[0], 2026)).toBe('22.12.25 – 10.01.');
+  });
+});
+
+describe('Half Days (0.5) & Next Vacation Block (v1.3.0)', () => {
+  it('sums half-day entries accurately across stats, vacation balance, and PDF export', () => {
+    const halfEntries: Entry[] = [
+      { id: 1, personId: 1, date: '2026-12-24', categoryId: 2, note: 'Heiligabend', dayFraction: 0.5 },
+      { id: 2, personId: 1, date: '2026-12-31', categoryId: 2, note: 'Silvester', dayFraction: 0.5 },
+      { id: 3, personId: 1, date: '2026-07-06', categoryId: 2, note: '', dayFraction: 1 },
+      { id: 4, personId: 1, date: '2026-07-07', categoryId: 2, note: '', dayFraction: 0.5 },
+    ];
+
+    expect(isHalfDayEntry(halfEntries[0])).toBe(true);
+    expect(isHalfDayEntry(halfEntries[2])).toBe(false);
+
+    const stats = computeYearlyStats(samplePeople, sampleCategories, halfEntries);
+    const alex = stats.find((s) => s.person.id === 1)!;
+    expect(alex.countsByCategory[2]).toBe(2.5);
+    expect(alex.totalDays).toBe(2.5);
+
+    const vac = computePersonVacationSummary(samplePeople[0], 2026, sampleCategories, halfEntries);
+    expect(vac.plannedVacationDays).toBe(2.5);
+    expect(vac.remainingVacationDays).toBe(27.5);
+    expect(formatDaysDe(vac.remainingVacationDays)).toBe('27,5');
+
+    // WinAnsi preserves ½ (U+00BD) for PDF chips
+    expect(toPdfSafeText('U½')).toBe('U½');
+
+    const pdf = generateA4LandscapePdf({
+      options: {
+        scope: 'self',
+        period: 'year',
+        year: 2026,
+        month: 12,
+        includeStats: true,
+        includeHolidaysList: true,
+        includeNotes: true,
+      },
+      federalState: 'HE',
+      people: samplePeople,
+      categories: sampleCategories,
+      entries: halfEntries,
+    });
+    expect(pdf.pageCount).toBeGreaterThanOrEqual(1);
+    expect(pdf.base64.length).toBeGreaterThan(500);
+  });
+
+  it('finds the next upcoming or ongoing vacation block bridging weekends', () => {
+    const entries: Entry[] = [
+      // Past vacation
+      { id: 1, personId: 1, date: '2026-02-02', categoryId: 2, note: '', dayFraction: 1 },
+      // Upcoming block: Friday July 10 + Monday July 13 + half-day Tuesday July 14
+      { id: 2, personId: 1, date: '2026-07-10', categoryId: 2, note: '', dayFraction: 1 },
+      { id: 3, personId: 1, date: '2026-07-13', categoryId: 2, note: '', dayFraction: 1 },
+      { id: 4, personId: 1, date: '2026-07-14', categoryId: 2, note: '', dayFraction: 0.5 },
+    ];
+
+    const upcoming = findNextVacationBlock(1, sampleCategories, entries, '2026-07-01');
+    expect(upcoming).not.toBeNull();
+    expect(upcoming!.startDate).toBe('2026-07-10');
+    expect(upcoming!.endDate).toBe('2026-07-14');
+    expect(upcoming!.vacationDays).toBe(2.5);
+    expect(upcoming!.daysUntilStart).toBe(9);
+    expect(upcoming!.isOngoing).toBe(false);
+
+    const ongoing = findNextVacationBlock(1, sampleCategories, entries, '2026-07-12');
+    expect(ongoing).not.toBeNull();
+    expect(ongoing!.isOngoing).toBe(true);
+
+    const noneLeft = findNextVacationBlock(1, sampleCategories, entries, '2026-08-01');
+    expect(noneLeft).toBeNull();
   });
 });

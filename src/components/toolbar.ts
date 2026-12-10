@@ -9,6 +9,7 @@ export interface ToolbarCallbacks {
   onOpenSettings: () => void;
   onOpenCategories: () => void;
   onOpenAdminUsers: () => void;
+  onOpenSearch: () => void;
 }
 
 export interface BrushBarCallbacks {
@@ -70,11 +71,16 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
     </div>
 
     <div class="toolbar-group">
+      <button type="button" class="btn btn-search" data-action="open-search" title="Schnellsuche nach Notizen, Feiertagen, Ferien & Personen (⌘K / Strg+K)" aria-label="Schnellsuche">
+        ${ICONS.search}
+        <span class="btn-label">Suchen</span>
+        <span class="search-kbd-hint">${document.documentElement.dataset.os === 'macos' ? '⌘K' : 'Strg+K'}</span>
+      </button>
       ${
         isCompany && isAdmin
           ? `<button type="button" class="btn" data-action="admin-users" title="Benutzerkonten & Mitarbeiterrechte verwalten">
               ${ICONS.users}
-              <span>Benutzer</span>
+              <span class="btn-label">Benutzer</span>
             </button>`
           : ''
       }
@@ -86,11 +92,11 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
       </select>
       <button type="button" class="btn" data-action="export-ics" title="In Apple Kalender exportieren (.ics, ⌘E)">
         ${ICONS.calendar}
-        <span>.ics</span>
+        <span class="btn-label">.ics</span>
       </button>
       <button type="button" class="btn btn-primary" data-action="export" title="DIN-A4-PDF exportieren oder drucken (⌘P)">
         ${ICONS.printer}
-        <span>PDF / Drucken</span>
+        <span class="btn-label">PDF / Drucken</span>
       </button>
       <button type="button" class="btn btn-icon" data-action="settings" title="Einstellungen (⌘,)" aria-label="Einstellungen">
         ${ICONS.settings}
@@ -153,12 +159,15 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
   header
     .querySelector('[data-action="admin-users"]')
     ?.addEventListener('click', callbacks.onOpenAdminUsers);
+  header
+    .querySelector('[data-action="open-search"]')
+    ?.addEventListener('click', callbacks.onOpenSearch);
 
   return header;
 }
 
 export function renderBrushBar(callbacks: BrushBarCallbacks): HTMLElement {
-  const { categories, activeBrush, workdaysOnly } = store.state;
+  const { categories, activeBrush, workdaysOnly, halfDayBrush } = store.state;
   const paintableCategories = categories.filter((c) => !c.isSystemMasked);
   const canManage = store.canManageStructure();
   const bar = document.createElement('div');
@@ -178,7 +187,7 @@ export function renderBrushBar(callbacks: BrushBarCallbacks): HTMLElement {
           title="Status „${escapeHtml(cat.name)}“ wählen${idx < 9 ? ` (Taste ${idx + 1})` : ''}"
         >
           <span class="brush-swatch" style="background:${cat.color};color:${textCol}">${escapeHtml(cat.shortCode)}</span>
-          <span>${escapeHtml(cat.name)}</span>
+          <span class="brush-name">${escapeHtml(cat.name)}</span>
           ${shortcut}
         </button>
       `;
@@ -197,11 +206,20 @@ export function renderBrushBar(callbacks: BrushBarCallbacks): HTMLElement {
         title="Einträge entfernen (Taste 0)"
       >
         ${ICONS.eraser}
-        <span>Leeren</span>
+        <span class="brush-name">Leeren</span>
         <span class="brush-kbd">0</span>
       </button>
     </div>
     <div class="brush-actions">
+      <button
+        type="button"
+        class="btn btn-sm ${halfDayBrush ? 'btn-halfday-active' : ''}"
+        data-action="toggle-halfday"
+        title="Halben Tag (0,5) statt ganzen Tag (1,0) eintragen – z. B. für Heiligabend, Silvester oder halbe Urlaubstage"
+      >
+        <span style="font-weight:750">½</span>
+        <span class="btn-label">Halber Tag</span>
+      </button>
       <button
         type="button"
         class="btn btn-sm ${workdaysOnly ? 'btn-workdays-active' : ''}"
@@ -209,7 +227,7 @@ export function renderBrushBar(callbacks: BrushBarCallbacks): HTMLElement {
         title="Beim Ziehen über mehrere Tage Wochenenden, gesetzliche Feiertage und BFT automatisch überspringen"
       >
         ${workdaysOnly ? ICONS.check : ''}
-        <span>Nur Werktage</span>
+        <span class="btn-label">Nur Werktage</span>
       </button>
       <button
         type="button"
@@ -218,13 +236,13 @@ export function renderBrushBar(callbacks: BrushBarCallbacks): HTMLElement {
         title="Serien- & KW-Planer (z. B. für Berufsschule, Wechselwochen oder manuelle Kalenderwochen)"
       >
         ${ICONS.repeat}
-        <span>Serien / KW</span>
+        <span class="btn-label">Serien / KW</span>
       </button>
       ${
         canManage
           ? `<button type="button" class="btn btn-sm" data-action="manage-cats" title="Status-Kategorien anpassen & erweitern">
               ${ICONS.sliders}
-              <span>Kategorien</span>
+              <span class="btn-label">Kategorien</span>
             </button>`
           : ''
       }
@@ -239,6 +257,10 @@ export function renderBrushBar(callbacks: BrushBarCallbacks): HTMLElement {
 
   bar.querySelector('[data-brush-erase]')?.addEventListener('click', () => {
     store.setActiveBrush('erase');
+  });
+
+  bar.querySelector('[data-action="toggle-halfday"]')?.addEventListener('click', () => {
+    store.setHalfDayBrush(!store.state.halfDayBrush);
   });
 
   bar.querySelector('[data-action="toggle-workdays"]')?.addEventListener('click', () => {

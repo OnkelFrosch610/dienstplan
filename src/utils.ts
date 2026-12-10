@@ -116,6 +116,19 @@ export function getContrastTextColor(hex: string): string {
   return luminance > 0.62 ? '#0F172A' : '#FFFFFF';
 }
 
+export function getEntryDayFraction(entry?: Pick<Entry, 'dayFraction'> | null): number {
+  if (!entry || entry.dayFraction === undefined || entry.dayFraction === null) return 1;
+  return Math.abs(entry.dayFraction - 0.5) < 0.01 ? 0.5 : 1;
+}
+
+export function isHalfDayEntry(entry?: Pick<Entry, 'dayFraction'> | null): boolean {
+  return getEntryDayFraction(entry) === 0.5;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 export function computeYearlyStats(
   people: Person[],
   categories: Category[],
@@ -139,8 +152,9 @@ export function computeYearlyStats(
     const row = statsMap.get(entry.personId);
     if (!row) continue;
     if (entry.categoryId !== null && row.countsByCategory[entry.categoryId] !== undefined) {
-      row.countsByCategory[entry.categoryId] += 1;
-      row.totalDays += 1;
+      const frac = getEntryDayFraction(entry);
+      row.countsByCategory[entry.categoryId] = round2(row.countsByCategory[entry.categoryId] + frac);
+      row.totalDays = round2(row.totalDays + frac);
     }
     if (entry.note.trim().length > 0) {
       row.notesCount += 1;
@@ -288,19 +302,23 @@ export function computePersonVacationSummary(
 
   for (const e of personEntries) {
     if (e.categoryId === null) continue;
-    countsByCat.set(e.categoryId, (countsByCat.get(e.categoryId) ?? 0) + 1);
+    const frac = getEntryDayFraction(e);
+    countsByCat.set(e.categoryId, round2((countsByCat.get(e.categoryId) ?? 0) + frac));
     if (tentativeCatIds.has(e.categoryId)) {
-      tentativeVacationDays += 1;
+      tentativeVacationDays = round2(tentativeVacationDays + frac);
     } else if (confirmedCatIds.has(e.categoryId)) {
-      confirmedVacationDays += 1;
+      confirmedVacationDays = round2(confirmedVacationDays + frac);
     } else if (suCatIds.has(e.categoryId)) {
       specialLeaveEntries.push(e);
     }
   }
 
-  const plannedVacationDays = confirmedVacationDays + tentativeVacationDays;
+  const plannedVacationDays = round2(confirmedVacationDays + tentativeVacationDays);
   specialLeaveEntries.sort((a, b) => a.date.localeCompare(b.date));
-  const remainingVacationDays = Math.round((totalAvailableDays - plannedVacationDays) * 100) / 100;
+  const remainingVacationDays = round2(totalAvailableDays - plannedVacationDays);
+  const specialLeaveDays = round2(
+    specialLeaveEntries.reduce((acc, e) => acc + getEntryDayFraction(e), 0)
+  );
 
   const otherCounts = categories
     .filter((c) => !vacCatIds.has(c.id) && !suCatIds.has(c.id))
@@ -326,7 +344,7 @@ export function computePersonVacationSummary(
     plannedVacationDays,
     remainingVacationDays,
     prevYearSuggestedCarryover,
-    specialLeaveDays: specialLeaveEntries.length,
+    specialLeaveDays,
     specialLeaveEntries,
     specialLeaveStatus: allowance?.specialLeaveStatus ?? 'pending',
     specialLeaveNote: allowance?.specialLeaveNote ?? '',
@@ -347,4 +365,96 @@ export function formatSpecialLeaveStatusDe(
     default:
       return 'Offen / Ausstehend';
   }
+}
+
+export interface NextVacationBlock {
+  startDate: string;
+  endDate: string;
+  startMonth: number;
+  vacationDays: number;
+  daysUntilStart: number;
+  isOngoing: boolean;
+  isTentativeOnly: boolean;
+}
+
+/**
+ * Finds the next upcoming (or currently active) contiguous vacation block (U / GU)
+ * for a given person. Bridges weekends automatically so Fri + Mon count as one block.
+ */
+export function findNextVacationBlock(
+  personId: number,
+  categories: Category[],
+  entries: Entry[],
+  todayIso: string
+): NextVacationBlock | null {
+  const vacCatIds = new Set(categories.filter(isRegularVacationCategory).map((c) => c.id));
+  const tentativeCatIds = new Set(
+    categories.filter(isPlannedTentativeVacationCategory).map((c) => c.id)
+  );
+  if (vacCatIds.size === 0) return null;
+
+  const vacEntries = entries
+    .filter((e) => e.personId === personId && e.categoryId !== null && vacCatIds.has(e.categoryId))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (vacEntries.length === 0) return null;
+
+  const toUtcDayMs = (iso: string) => {
+    const { year, month, day } = parseIsoDate(iso);
+    return Date.UTC(year, month - 1, day);
+  };
+
+  // Group into contiguous blocks (allowing weekends Sat/Sun between two vacation entries)
+  const blocks: Entry[][] = [];
+  for (const item of vacEntries) {
+    if (blocks.length === 0) {
+      blocks.push([item]);
+      continue;
+    }
+    const prevBlock = blocks[blocks.length - 1];
+    const prevDate = prevBlock[prevBlock.length - 1].date;
+    const gapDays = Math.round((toUtcDayMs(item.date) - toUtcDayMs(prevDate)) / 86400000);
+    let bridgesOnlyWeekend = gapDays === 1;
+    if (gapDays > 1 && gapDays <= 3) {
+      bridgesOnlyWeekend = true;
+      const startMs = toUtcDayMs(prevDate);
+      for (let step = 1; step < gapDays; step++) {
+        const dt = new Date(startMs + step * 86400000);
+        const wd = dt.getUTCDay(); // 0=Sun, 6=Sat
+        if (wd !== 0 && wd !== 6) {
+          bridgesOnlyWeekend = false;
+          break;
+        }
+      }
+    }
+    if (bridgesOnlyWeekend) {
+      prevBlock.push(item);
+    } else {
+      blocks.push([item]);
+    }
+  }
+
+  const todayMs = toUtcDayMs(todayIso);
+  const upcoming = blocks.find((b) => b[b.length - 1].date >= todayIso);
+  if (!upcoming) return null;
+
+  const startDate = upcoming[0].date;
+  const endDate = upcoming[upcoming.length - 1].date;
+  const startMonth = Number(startDate.slice(5, 7));
+  const vacationDays = round2(upcoming.reduce((acc, e) => acc + getEntryDayFraction(e), 0));
+  const daysUntilStart = Math.round((toUtcDayMs(startDate) - todayMs) / 86400000);
+  const isOngoing = startDate <= todayIso && endDate >= todayIso;
+  const isTentativeOnly = upcoming.every(
+    (e) => e.categoryId !== null && tentativeCatIds.has(e.categoryId)
+  );
+
+  return {
+    startDate,
+    endDate,
+    startMonth,
+    vacationDays,
+    daysUntilStart,
+    isOngoing,
+    isTentativeOnly,
+  };
 }

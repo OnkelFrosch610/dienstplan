@@ -151,15 +151,31 @@ describe('End-to-End Self-Hosted & Auto-Schema Flow (Worker + SQLite Adapter)', 
     });
     expect(forbiddenEdit.status).toBe(403);
 
-    // 7. Employee CAN edit her own row (200 OK)
+    // 7. Employee CAN edit her own row (including half-day 0.5, 200 OK)
     const selfEdit = await reqJson(env, '/api/entries/batch', {
       method: 'POST',
       token: empToken,
       body: {
         year: 2026,
-        items: [{ personId: erikaUser.personId, date: '2026-07-08', categoryId: urlaubCat.id }],
+        items: [
+          {
+            personId: erikaUser.personId,
+            date: '2026-07-08',
+            categoryId: urlaubCat.id,
+            dayFraction: 0.5,
+          },
+        ],
       },
     });
     expect(selfEdit.status).toBe(200);
+    const updatedEntries = selfEdit.data as Array<{
+      personId: number;
+      date: string;
+      dayFraction: number;
+    }>;
+    const savedHalf = updatedEntries.find(
+      (e) => e.personId === erikaUser.personId && e.date === '2026-07-08'
+    );
+    expect(savedHalf?.dayFraction).toBe(0.5);
   });
 });

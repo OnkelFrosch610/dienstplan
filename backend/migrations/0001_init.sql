@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS entries (
   date TEXT NOT NULL,
   category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
   note TEXT NOT NULL DEFAULT '',
+  day_fraction REAL NOT NULL DEFAULT 1.0,
   updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(person_id, date)

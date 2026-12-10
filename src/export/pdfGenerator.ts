@@ -31,6 +31,7 @@ import {
   getTodayIso,
   getWeekdayIndex,
   hexToRgb,
+  isHalfDayEntry,
   isWeekend,
 } from '../utils';
 
@@ -294,7 +295,7 @@ function formatPersonSummary(
   const parts: string[] = [];
   for (const c of categories) {
     const n = counts[c.id] ?? 0;
-    if (n > 0) parts.push(`${c.shortCode}:${n}`);
+    if (n > 0) parts.push(`${c.shortCode}:${formatDaysDe(n)}`);
   }
   return parts.length > 0 ? parts.join(' ') : '-';
 }
@@ -444,6 +445,7 @@ function drawTeamMonthTable(
       doc.rect(x, curY, dayColW, rowH, 'FD');
 
       if (cat) {
+        const isHalf = isHalfDayEntry(entry);
         const padX = 0.45;
         const padY = Math.max(0.55, rowH * 0.12);
         setRgbFill(doc, cat.color);
@@ -458,9 +460,10 @@ function drawTeamMonthTable(
         );
         setRgbText(doc, getContrastTextColor(cat.color));
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(rowH >= 7 ? 6.2 : 5.6);
+        doc.setFontSize(rowH >= 7 ? 6.0 : 5.4);
+        const codeLabel = isHalf ? `${cat.shortCode}\u00BD` : cat.shortCode;
         doc.text(
-          fitText(doc, cat.shortCode, dayColW - 1.2),
+          fitText(doc, codeLabel, dayColW - 1.1),
           x + dayColW / 2,
           curY + rowH / 2 + 1.0,
           { align: 'center' }
@@ -695,13 +698,17 @@ function renderSelfMonthPdf(
 
       // Status pill
       if (cat) {
+        const isHalf = isHalfDayEntry(entry);
         setRgbFill(doc, cat.color);
         doc.roundedRect(x + 2, innerY, colW - 4, 5.2, 1.1, 1.1, 'F');
         setRgbText(doc, getContrastTextColor(cat.color));
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(6.8);
+        const pillText = isHalf
+          ? `${cat.shortCode}\u00BD \u00B7 ${cat.name} (0,5)`
+          : `${cat.shortCode} \u00B7 ${cat.name}`;
         doc.text(
-          fitText(doc, `${cat.shortCode} \u00B7 ${cat.name}`, colW - 6),
+          fitText(doc, pillText, colW - 6),
           x + 3.5,
           innerY + 3.6
         );
@@ -857,12 +864,14 @@ function renderSelfYearPdf(
       }
 
       if (cat) {
+        const isHalf = isHalfDayEntry(entry);
         setRgbFill(doc, cat.color);
         doc.roundedRect(x + 0.5, y + 1.2, dayColW - 1.0, rowH - 2.4, 0.8, 0.8, 'F');
         setRgbText(doc, getContrastTextColor(cat.color));
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6.2);
-        doc.text(fitText(doc, cat.shortCode, dayColW - 1.2), x + dayColW / 2, y + rowH / 2 + 1.0, {
+        doc.setFontSize(isHalf ? 5.7 : 6.2);
+        const codeLabel = isHalf ? `${cat.shortCode}\u00BD` : cat.shortCode;
+        doc.text(fitText(doc, codeLabel, dayColW - 1.0), x + dayColW / 2, y + rowH / 2 + 1.0, {
           align: 'center',
         });
       } else if (hol) {
@@ -914,7 +923,7 @@ function renderSelfYearPdf(
       allowance
     );
     const suStatusText = formatSpecialLeaveStatusDe(vac.specialLeaveStatus, vac.specialLeaveDays);
-    const vacLine = `Urlaubskonto ${options.year}:   Gesamtjahrestage: ${formatDaysDe(vac.annualDays)}   +   Vorjahr: ${formatDaysDe(vac.carryoverDays)}   =   Gesamt: ${formatDaysDe(vac.totalAvailableDays)} Tage   |   Verplant: ${vac.plannedVacationDays} Tage   |   Resturlaub (unverplant): ${formatDaysDe(vac.remainingVacationDays)} Tage   |   Sonderurlaub: ${vac.specialLeaveDays} (${suStatusText})`;
+    const vacLine = `Urlaubskonto ${options.year}:   Gesamtjahrestage: ${formatDaysDe(vac.annualDays)}   +   Vorjahr: ${formatDaysDe(vac.carryoverDays)}   =   Gesamt: ${formatDaysDe(vac.totalAvailableDays)} Tage   |   Verplant: ${formatDaysDe(vac.plannedVacationDays)} Tage   |   Resturlaub (unverplant): ${formatDaysDe(vac.remainingVacationDays)} Tage   |   Sonderurlaub: ${formatDaysDe(vac.specialLeaveDays)} (${suStatusText})`;
 
     doc.setFillColor(236, 253, 245);
     doc.setDrawColor(110, 231, 183);
@@ -933,9 +942,9 @@ function renderSelfYearPdf(
     doc.setFontSize(6.9);
     doc.setTextColor(15, 23, 42);
     const statParts = categories.map(
-      (c) => `${c.name} (${c.shortCode}): ${yStats.countsByCategory[c.id] ?? 0}`
+      (c) => `${c.name} (${c.shortCode}): ${formatDaysDe(yStats.countsByCategory[c.id] ?? 0)}`
     );
-    statParts.push(`Gesamt: ${yStats.totalDays} Tage`);
+    statParts.push(`Gesamt: ${formatDaysDe(yStats.totalDays)} Tage`);
     doc.text(
       fitText(doc, `Jahresstatistik ${options.year}:   ${statParts.join('  \u00B7  ')}`, CONTENT_W - 6),
       MARGIN_X + 3,
@@ -1160,15 +1169,15 @@ function renderTeamYearPdf(
           doc.rect(x, curY, catW, tRowH, 'FD');
           doc.setFont('helvetica', val > 0 ? 'bold' : 'normal');
           doc.setTextColor(val > 0 ? 15 : 148, val > 0 ? 23 : 163, val > 0 ? 42 : 184);
-          doc.text(String(val), x + catW - 2, curY + tRowH / 2 + 1.1, { align: 'right' });
+          doc.text(formatDaysDe(val), x + catW - 2, curY + tRowH / 2 + 1.1, { align: 'right' });
         });
 
-        teamGrand += row.totalDays;
+        teamGrand = Math.round((teamGrand + row.totalDays) * 100) / 100;
         doc.setFillColor(248, 250, 252);
         doc.rect(tx, curY, totalW, tRowH, 'FD');
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(15, 23, 42);
-        doc.text(String(row.totalDays), tx + totalW - 2, curY + tRowH / 2 + 1.1, {
+        doc.text(formatDaysDe(row.totalDays), tx + totalW - 2, curY + tRowH / 2 + 1.1, {
           align: 'right',
         });
         curY += tRowH;
@@ -1186,14 +1195,14 @@ function renderTeamYearPdf(
         const x = MARGIN_X + nameW + i * catW;
         doc.setFillColor(241, 245, 249);
         doc.rect(x, curY, catW, tRowH, 'FD');
-        doc.text(String(teamTotals[cat.id] ?? 0), x + catW - 2, curY + tRowH / 2 + 1.1, {
+        doc.text(formatDaysDe(teamTotals[cat.id] ?? 0), x + catW - 2, curY + tRowH / 2 + 1.1, {
           align: 'right',
         });
       });
 
       doc.setFillColor(241, 245, 249);
       doc.rect(tx, curY, totalW, tRowH, 'FD');
-      doc.text(String(teamGrand), tx + totalW - 2, curY + tRowH / 2 + 1.1, {
+      doc.text(formatDaysDe(teamGrand), tx + totalW - 2, curY + tRowH / 2 + 1.1, {
         align: 'right',
       });
       curY += tRowH + 6;

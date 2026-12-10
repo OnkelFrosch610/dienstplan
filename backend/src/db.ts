@@ -54,6 +54,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     date TEXT NOT NULL,
     category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
     note TEXT NOT NULL DEFAULT '',
+    day_fraction REAL NOT NULL DEFAULT 1.0,
     updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(person_id, date)
@@ -75,12 +76,31 @@ export const SCHEMA_STATEMENTS: string[] = [
   )`,
 ];
 
+export function normalizeDayFraction(val: unknown): number {
+  const n = Number(val);
+  return Math.abs(n - 0.5) < 0.01 ? 0.5 : 1.0;
+}
+
 /**
  * Automatically initializes all required SQLite/D1 tables on a fresh database
- * (zero manual SQL migration required for 1-click Cloudflare deploys or Docker startups).
+ * and safely migrates existing databases (adding `day_fraction` if missing).
  */
 export async function ensureSchema(db: D1Database): Promise<void> {
   await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
+  // Safe additive migration for pre-v1.3 databases
+  const { results } = await db
+    .prepare('PRAGMA table_info(entries)')
+    .all<{ name: string }>();
+  const hasDayFraction = (results ?? []).some((col) => col.name === 'day_fraction');
+  if (!hasDayFraction) {
+    try {
+      await db
+        .prepare('ALTER TABLE entries ADD COLUMN day_fraction REAL NOT NULL DEFAULT 1.0')
+        .run();
+    } catch {
+      // Ignore concurrent migration race if column already added
+    }
+  }
 }
 
 export interface DbUserRow {
@@ -285,7 +305,7 @@ export async function listEntriesInRange(
 ): Promise<{ entries: Entry[]; includeMaskedCategory: boolean }> {
   const { results } = await db
     .prepare(
-      'SELECT id, person_id, date, category_id, note FROM entries WHERE date >= ? AND date <= ? ORDER BY date ASC, person_id ASC'
+      'SELECT id, person_id, date, category_id, note, COALESCE(day_fraction, 1.0) as day_fraction FROM entries WHERE date >= ? AND date <= ? ORDER BY date ASC, person_id ASC'
     )
     .bind(startDate, endDate)
     .all<{
@@ -294,6 +314,7 @@ export async function listEntriesInRange(
       date: string;
       category_id: number | null;
       note: string;
+      day_fraction: number;
     }>();
 
   const raw: Entry[] = (results ?? []).map((r) => ({
@@ -302,6 +323,7 @@ export async function listEntriesInRange(
     date: r.date,
     categoryId: r.category_id !== null ? Number(r.category_id) : null,
     note: r.note ?? '',
+    dayFraction: normalizeDayFraction(r.day_fraction),
   }));
 
   return applyEntryVisibilityFilter(raw, categories, user);
@@ -371,15 +393,17 @@ export async function computePrevYearRemaining(
   const allowanceMap = new Map(prevAllowances.map((a) => [a.personId, a]));
 
   const { results: prevEntries } = await db
-    .prepare('SELECT person_id, category_id FROM entries WHERE date >= ? AND date <= ?')
+    .prepare(
+      'SELECT person_id, category_id, COALESCE(day_fraction, 1.0) as day_fraction FROM entries WHERE date >= ? AND date <= ?'
+    )
     .bind(start, end)
-    .all<{ person_id: number; category_id: number | null }>();
+    .all<{ person_id: number; category_id: number | null; day_fraction: number }>();
 
   const usedByPerson = new Map<number, number>();
   for (const e of prevEntries ?? []) {
     if (e.category_id !== null && vacCatIds.has(Number(e.category_id))) {
       const pid = Number(e.person_id);
-      usedByPerson.set(pid, (usedByPerson.get(pid) ?? 0) + 1);
+      usedByPerson.set(pid, (usedByPerson.get(pid) ?? 0) + normalizeDayFraction(e.day_fraction));
     }
   }
 
@@ -423,19 +447,30 @@ export async function upsertEntriesBatch(
     }
   }
 
-  // Fetch existing entries for involved dates to preserve notes when item.note is undefined
+  // Fetch existing entries for involved dates to preserve notes & fractions when omitted
   const stmts: D1PreparedStatement[] = [];
   for (const item of items) {
-    let finalNote = '';
-    if (item.note !== undefined && item.note !== null) {
-      finalNote = item.note.trim().slice(0, 500);
-    } else {
-      const existing = await db
-        .prepare('SELECT note FROM entries WHERE person_id = ? AND date = ?')
-        .bind(item.personId, item.date)
-        .first<{ note: string }>();
-      finalNote = existing?.note ?? '';
-    }
+    const existing =
+      item.note === undefined || item.note === null || item.dayFraction === undefined || item.dayFraction === null
+        ? await db
+            .prepare(
+              'SELECT note, COALESCE(day_fraction, 1.0) as day_fraction FROM entries WHERE person_id = ? AND date = ?'
+            )
+            .bind(item.personId, item.date)
+            .first<{ note: string; day_fraction: number }>()
+        : null;
+
+    const finalNote =
+      item.note !== undefined && item.note !== null
+        ? item.note.trim().slice(0, 500)
+        : existing?.note ?? '';
+
+    const finalFraction =
+      item.dayFraction !== undefined && item.dayFraction !== null
+        ? normalizeDayFraction(item.dayFraction)
+        : item.categoryId === null
+        ? 1.0
+        : normalizeDayFraction(existing?.day_fraction ?? 1.0);
 
     if (item.categoryId === null && finalNote.length === 0) {
       stmts.push(
@@ -447,15 +482,16 @@ export async function upsertEntriesBatch(
       stmts.push(
         db
           .prepare(
-            `INSERT INTO entries (person_id, date, category_id, note, updated_by_user_id, updated_at)
-             VALUES (?, ?, ?, ?, ?, datetime('now'))
+            `INSERT INTO entries (person_id, date, category_id, note, day_fraction, updated_by_user_id, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
              ON CONFLICT(person_id, date) DO UPDATE SET
                category_id = excluded.category_id,
                note = excluded.note,
+               day_fraction = excluded.day_fraction,
                updated_by_user_id = excluded.updated_by_user_id,
                updated_at = datetime('now')`
           )
-          .bind(item.personId, item.date, item.categoryId, finalNote, actingUser.id)
+          .bind(item.personId, item.date, item.categoryId, finalNote, finalFraction, actingUser.id)
       );
     }
   }
