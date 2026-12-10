@@ -1085,21 +1085,21 @@ textarea {
 
 .year-col-calendar {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  min-height: 318px;
   display: flex;
   flex-direction: column;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto;
 }
 
 .year-compact-table {
-  flex: 1 1 auto;
-  height: 100%;
+  flex: 0 0 auto;
+  width: 100%;
 }
 
 .year-holidays-bottom {
   flex: 0 0 auto;
-  max-height: 36vh;
+  max-height: clamp(148px, 25vh, 240px);
   display: flex;
   flex-direction: column;
 }
@@ -1125,11 +1125,16 @@ textarea {
 }
 
 .year-compact-table .day-cell.compact {
-  height: var(--year-row-h, 34px);
+  height: var(--year-row-h, 32px);
+}
+
+.year-compact-table .day-cell.compact .status-chip {
+  height: clamp(18px, calc(var(--year-row-h, 32px) - 8px), 34px);
+  max-height: 34px;
 }
 
 .year-compact-table .month-label-cell {
-  height: var(--year-row-h, 34px);
+  height: var(--year-row-h, 32px);
   padding: 0 9px;
   font-size: 12px;
 }
@@ -1479,7 +1484,7 @@ textarea {
   display: flex;
   align-items: baseline;
   gap: 7px;
-  padding: 5px 7px;
+  padding: 3.5px 7px;
   border-radius: 6px;
   cursor: pointer;
   transition: background 100ms ease;
@@ -2557,7 +2562,7 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 8px;
+  padding: 3.5px 8px;
   border-radius: 6px;
   border: 1px solid rgba(245, 158, 11, 0.22);
   background: var(--bg-school-holiday);

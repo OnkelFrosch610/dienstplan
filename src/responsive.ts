@@ -56,11 +56,10 @@ export function applyResponsiveLayout(): void {
   root.dataset.density = density;
   root.dataset.viewport = viewport;
 
-  // Fluidly size the 12-month compact Year View rows to fill tall displays (1440p/4K)
-  // while staying comfortably readable on scaled laptops.
-  const reservedBottom = effW >= 1680 ? 310 : 350;
+  // Fluid initial fallback row height before ResizeObserver measures exact calendar container height
+  const reservedBottom = effW >= 1680 ? 370 : 420;
   const yearAvailableH = Math.max(300, effH - reservedBottom);
-  const yearRowH = Math.round(Math.max(26, Math.min(72, yearAvailableH / 12.6)));
+  const yearRowH = Math.round(Math.max(24, Math.min(72, yearAvailableH / 12.6)));
   root.style.setProperty('--year-row-h', `${yearRowH}px`);
 
   // Fluid Month View row height

@@ -697,6 +697,30 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
     const calCol = threeCol.querySelector<HTMLElement>('.year-col-calendar')!;
     bindCalendarGridInteractions(calCol);
 
+    // Measure exact available calendar height so all 12 months (Jan–Dez) always fit cleanly
+    // across every screen size and bottom-tab height without ever clipping Nov/Dec.
+    const syncYearRowHeight = () => {
+      if (!calCol.isConnected) return;
+      const boxH = calCol.clientHeight;
+      if (boxH <= 0) return;
+      const theadH = calCol.querySelector('thead')?.getBoundingClientRect().height || 32;
+      const exactRowH = Math.floor((boxH - theadH - 2) / 12);
+      const clampedRowH = Math.max(24, Math.min(72, exactRowH));
+      calCol.style.setProperty('--year-row-h', `${clampedRowH}px`);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        if (!calCol.isConnected) {
+          ro.disconnect();
+          return;
+        }
+        syncYearRowHeight();
+      });
+      ro.observe(calCol);
+    }
+    window.requestAnimationFrame(syncYearRowHeight);
+
     // Switch bottom card between Feiertage & Ferien, Schulferien, and Bridge-Day Tips
     threeCol.querySelectorAll<HTMLButtonElement>('[data-bottom-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
