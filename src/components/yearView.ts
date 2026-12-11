@@ -96,25 +96,34 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
     people.find((p) => p.isSelf) ??
     people[0];
 
+  const singleUserOnly = store.isStrictSingleUser();
+  const effectiveYearScope = singleUserOnly ? 'person' : yearViewScope;
+
   // Top Controls Bar for Year View
   const controls = document.createElement('div');
   controls.className = 'year-controls';
   controls.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <div class="segmented">
-        <button type="button" class="segmented-btn ${yearViewScope === 'person' ? 'active' : ''}" data-scope="person">12-Monats-Kompakt (Person)</button>
-        <button type="button" class="segmented-btn ${yearViewScope === 'team' ? 'active' : ''}" data-scope="team">Alle 12 Monate (Team)</button>
-      </div>
       ${
-        yearViewScope === 'person'
-          ? `<select class="select-macos" data-action="select-person" aria-label="Person für Jahresübersicht">
-              ${people
-                .map(
-                  (p) =>
-                    `<option value="${p.id}" ${p.id === selectedPerson.id ? 'selected' : ''}>${escapeHtml(p.name)}${p.isSelf ? ' (Ich)' : ''}</option>`
-                )
-                .join('')}
-            </select>`
+        singleUserOnly
+          ? `<span style="font-size:13px;font-weight:650;color:var(--text-primary)">Mein Jahresdienstplan ${year}</span>`
+          : `<div class="segmented">
+              <button type="button" class="segmented-btn ${effectiveYearScope === 'person' ? 'active' : ''}" data-scope="person">12-Monats-Kompakt (Person)</button>
+              <button type="button" class="segmented-btn ${effectiveYearScope === 'team' ? 'active' : ''}" data-scope="team">Alle 12 Monate (${store.isTeamlead() ? 'Mein Team' : 'Team'})</button>
+            </div>`
+      }
+      ${
+        effectiveYearScope === 'person'
+          ? singleUserOnly
+            ? ''
+            : `<select class="select-macos" data-action="select-person" aria-label="Person für Jahresübersicht">
+                ${people
+                  .map(
+                    (p) =>
+                      `<option value="${p.id}" ${p.id === selectedPerson.id ? 'selected' : ''}>${escapeHtml(p.name)}${p.isSelf ? ' (Ich)' : ''}${p.teamName ? ` · ${escapeHtml(p.teamName)}` : ''}</option>`
+                  )
+                  .join('')}
+              </select>`
           : `<div class="month-tabs" style="padding:2px">
               ${MONTH_SHORT_DE.map(
                 (mLabel, idx) =>
@@ -146,7 +155,7 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
 
   wrapper.appendChild(controls);
 
-  if (yearViewScope === 'person') {
+  if (effectiveYearScope === 'person') {
     // 3-COLUMN LAYOUT:
     // [1. Jahreskalender 12x31]  |  [2. Urlaubskonto & Sonderurlaub]  |  [3. Feiertage]
     const threeCol = document.createElement('div');
@@ -657,9 +666,9 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
             ${suDateChips ? `<div class="su-dates-list">${suDateChips}</div>` : ''}
 
             <div class="su-status-group" role="group" aria-label="Sonderurlaub Genehmigung">
-              <button type="button" class="su-status-btn ${vacSummary.specialLeaveStatus === 'pending' ? 'active-pending' : ''}" data-su-status="pending" ${store.isCompanyMode() && !store.isAdmin() ? 'disabled' : ''}>Offen</button>
-              <button type="button" class="su-status-btn ${vacSummary.specialLeaveStatus === 'approved' ? 'active-approved' : ''}" data-su-status="approved" ${store.isCompanyMode() && !store.isAdmin() ? 'disabled' : ''}>Genehmigt ✓</button>
-              <button type="button" class="su-status-btn ${vacSummary.specialLeaveStatus === 'rejected' ? 'active-rejected' : ''}" data-su-status="rejected" ${store.isCompanyMode() && !store.isAdmin() ? 'disabled' : ''}>Abgelehnt</button>
+              <button type="button" class="su-status-btn ${vacSummary.specialLeaveStatus === 'pending' ? 'active-pending' : ''}" data-su-status="pending" ${store.isCompanyMode() && !store.canManageTeamData() ? 'disabled' : ''}>Offen</button>
+              <button type="button" class="su-status-btn ${vacSummary.specialLeaveStatus === 'approved' ? 'active-approved' : ''}" data-su-status="approved" ${store.isCompanyMode() && !store.canManageTeamData() ? 'disabled' : ''}>Genehmigt ✓</button>
+              <button type="button" class="su-status-btn ${vacSummary.specialLeaveStatus === 'rejected' ? 'active-rejected' : ''}" data-su-status="rejected" ${store.isCompanyMode() && !store.canManageTeamData() ? 'disabled' : ''}>Abgelehnt</button>
             </div>
 
             <input

@@ -1,4 +1,5 @@
 import { api, isTauriRuntime } from '../api';
+import { cloudClient } from '../cloudClient';
 import { FEDERAL_STATES } from '../holidays';
 import { getUiScalePreference, setUiScalePreference, type UiScalePref } from '../responsive';
 import { store } from '../state';
@@ -302,7 +303,7 @@ export function openCategoriesModal(): void {
 export function openSettingsModal(): void {
   const { body, footer } = createModalShell('Einstellungen', 'wide');
   let backupsPayload: BackupsPayload | null = null;
-  let appVersion = '1.4.0';
+  let appVersion = '1.5.0';
   let checkingUpdates = false;
 
   void getCurrentAppVersion().then((v) => {
@@ -344,12 +345,21 @@ export function openSettingsModal(): void {
             )
             .join('');
 
+    const roleBadgeLabel = isAdmin
+      ? 'Administrator'
+      : store.isTeamlead()
+      ? 'Teamleitung'
+      : 'Mitarbeiter';
+    const privacyNotice = s.settings.privacy_notice ?? '';
+    const privacyContact = s.settings.privacy_contact ?? '';
+    const retentionMonths = Number(s.settings.retention_months ?? '36');
+
     const modeSectionHtml = isCompany
       ? `
       <div class="settings-section">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <h4 class="settings-section-title">Betrieblicher Modus (Cloudflare Cloud)</h4>
-          <span class="self-badge">${isAdmin ? 'Administrator' : 'Mitarbeiter'}</span>
+          <h4 class="settings-section-title">Betrieblicher Modus (Cloud & Web-App)</h4>
+          <span class="self-badge">${roleBadgeLabel}${s.cloudUser?.teamName ? ` · ${escapeHtml(s.cloudUser.teamName)}` : ''}</span>
         </div>
         <div class="muted-note">
           Betrieb: <strong>${escapeHtml(s.companyName)}</strong> · Angemeldet als <code>@${escapeHtml(s.cloudUser?.username ?? '')}</code>
@@ -359,11 +369,11 @@ export function openSettingsModal(): void {
           Tipp für <strong>Handy & Tablet (iOS / iPadOS / Android)</strong>: Öffne diese Server-Adresse einfach im Browser und tippe auf <em>„Zum Home-Bildschirm hinzufügen“</em>.
         </div>
         <div class="btn-row">
-          <button type="button" class="btn btn-primary" data-mode-action="open-requests">${ICONS.inbox}<span>Urlaubsanträge${isAdmin && s.pendingLeaveRequestsCount > 0 ? ` (${s.pendingLeaveRequestsCount})` : ''}</span></button>
+          <button type="button" class="btn btn-primary" data-mode-action="open-requests">${ICONS.inbox}<span>Urlaubsanträge${store.canManageTeamData() && s.pendingLeaveRequestsCount > 0 ? ` (${s.pendingLeaveRequestsCount})` : ''}</span></button>
           ${
             isAdmin
-              ? `<button type="button" class="btn" data-mode-action="admin-users">${ICONS.users}<span>Benutzer & Rechte</span></button>
-                 <button type="button" class="btn" data-mode-action="admin-audit">${ICONS.history}<span>Änderungshistorie</span></button>`
+              ? `<button type="button" class="btn" data-mode-action="admin-users">${ICONS.users}<span>Benutzer, Teams & DSGVO</span></button>
+                 <button type="button" class="btn" data-mode-action="admin-audit">${ICONS.history}<span>Audit-Log</span></button>`
               : ''
           }
           <button type="button" class="btn" data-mode-action="change-pw">Passwort ändern…</button>
@@ -375,6 +385,30 @@ export function openSettingsModal(): void {
           }
           <button type="button" class="btn btn-danger" data-mode-action="logout">Abmelden</button>
         </div>
+      </div>
+
+      <div class="settings-section">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <h4 class="settings-section-title">Mein Profil & Datenschutz (DSGVO Art. 15, 20)</h4>
+          ${isAdmin ? `<button type="button" class="btn btn-sm" data-mode-action="admin-gdpr">DSGVO verwalten</button>` : ''}
+        </div>
+        <div class="muted-note">
+          Du kannst jederzeit eine vollständige Kopie aller über dich gespeicherten Stammdaten, Dienstplan-Einträge, Urlaubskonten und Anträge herunterladen.
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn" data-gdpr-export="json">${ICONS.download}<span>Meine Daten exportieren (JSON)</span></button>
+          <button type="button" class="btn" data-gdpr-export="csv">${ICONS.download}<span>Meine Daten exportieren (CSV)</span></button>
+        </div>
+        ${
+          privacyNotice
+            ? `<div class="privacy-notice-box">
+                <div style="font-weight:700;margin-bottom:3px">Datenschutzhinweis</div>
+                <div>${escapeHtml(privacyNotice)}</div>
+                ${retentionMonths > 0 ? `<div style="margin-top:4px"><strong>Aufbewahrungsfrist:</strong> ${retentionMonths} Monate</div>` : ''}
+                ${privacyContact ? `<div style="margin-top:2px"><strong>Verantwortlicher:</strong> ${escapeHtml(privacyContact)}</div>` : ''}
+              </div>`
+            : ''
+        }
       </div>`
       : `
       <div class="settings-section">
@@ -535,13 +569,33 @@ export function openSettingsModal(): void {
       void store.enterPrivateMode();
     });
     body.querySelector('[data-mode-action="admin-users"]')?.addEventListener('click', () => {
-      openAdminUsersModal();
+      openAdminUsersModal('users');
+    });
+    body.querySelector('[data-mode-action="admin-gdpr"]')?.addEventListener('click', () => {
+      openAdminUsersModal('gdpr');
     });
     body.querySelector('[data-mode-action="admin-audit"]')?.addEventListener('click', () => {
       openAuditLogModal();
     });
     body.querySelector('[data-mode-action="open-requests"]')?.addEventListener('click', () => {
       openLeaveRequestsModal();
+    });
+    body.querySelectorAll<HTMLButtonElement>('[data-gdpr-export]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const format = btn.dataset.gdprExport === 'csv' ? 'csv' : 'json';
+        btn.disabled = true;
+        try {
+          const file = await cloudClient.exportMyData(format);
+          const saved = await api.saveExportDownload(file.filename, file.content, file.mime);
+          if (saved) {
+            store.showToast(`DSGVO-Datenexport (${format.toUpperCase()}) gespeichert`, 'success');
+          }
+        } catch (err) {
+          store.showToast(err instanceof Error ? err.message : String(err), 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
     });
     body.querySelector('[data-mode-action="change-pw"]')?.addEventListener('click', () => {
       openChangePasswordModal(false);

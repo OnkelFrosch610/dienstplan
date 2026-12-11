@@ -1,31 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { generateSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth';
-import { applyEntryVisibilityFilter } from './db';
-import { MASKED_ABSENCE_CATEGORY, type Category, type CloudUser, type Entry } from './types';
+import { mapUserRow, type DbUserRow } from './db';
 
-const sampleCats: Category[] = [
-  { id: 1, name: 'Arbeit', shortCode: 'A', color: '#3B82F6', sortOrder: 0, isSensitive: false },
-  { id: 2, name: 'Urlaub', shortCode: 'U', color: '#10B981', sortOrder: 1, isSensitive: false },
-  { id: 3, name: 'Krank', shortCode: 'K', color: '#EF4444', sortOrder: 2, isSensitive: true },
-];
-
-const sampleEntries: Entry[] = [
-  { id: 1, personId: 1, date: '2026-06-01', categoryId: 3, note: 'Grippe' },
-  { id: 2, personId: 2, date: '2026-06-01', categoryId: 3, note: 'Arzttermin geheim' },
-  { id: 3, personId: 2, date: '2026-06-02', categoryId: 2, note: 'Urlaub Italien' },
-];
-
-const makeUser = (overrides: Partial<CloudUser>): CloudUser => ({
+const makeRow = (overrides: Partial<DbUserRow>): DbUserRow => ({
   id: 10,
   username: 'max',
+  password_hash: 'hidden',
   role: 'user',
-  personId: 1,
-  personName: 'Max',
-  visibility: 'team_masked',
-  canEditSelf: true,
-  mustChangePassword: false,
-  isActive: true,
-  createdAt: '2026-12-10',
+  person_id: 1,
+  person_name: 'Max',
+  team_id: 2,
+  team_name: 'Team Nord',
+  visibility: 'self_only',
+  can_edit_self: 1,
+  must_change_password: 0,
+  is_active: 1,
+  created_at: '2026-12-10',
   ...overrides,
 });
 
@@ -51,37 +41,22 @@ describe('Cloud Auth (Web Crypto PBKDF2 & Session Tokens)', () => {
   });
 });
 
-describe('Role & Visibility Filtering (DSGVO Masking)', () => {
-  it('gives admins full unmasked visibility including notes', () => {
-    const admin = makeUser({ role: 'admin', visibility: 'team_full' });
-    const res = applyEntryVisibilityFilter(sampleEntries, sampleCats, admin);
-    expect(res.includeMaskedCategory).toBe(false);
-    expect(res.entries).toHaveLength(3);
-    expect(res.entries[1].categoryId).toBe(3); // Krank visible to admin
-    expect(res.entries[1].note).toBe('Arzttermin geheim');
-  });
+describe('RBAC Role & Team Mapping (v1.5.0)', () => {
+  it('maps admin, teamlead, and user roles with strict visibility defaults and strips password_hash', () => {
+    const admin = mapUserRow(makeRow({ role: 'admin' }));
+    expect(admin.role).toBe('admin');
+    expect(admin.visibility).toBe('team_full');
+    expect('password_hash' in admin).toBe(false);
 
-  it('masks sensitive colleague categories (Krank -> ABW) and strips colleague notes for team_masked', () => {
-    const user = makeUser({ role: 'user', personId: 1, visibility: 'team_masked' });
-    const res = applyEntryVisibilityFilter(sampleEntries, sampleCats, user);
-    expect(res.includeMaskedCategory).toBe(true);
-    expect(res.entries).toHaveLength(3);
-    // Own entry stays completely visible
-    expect(res.entries[0].categoryId).toBe(3);
-    expect(res.entries[0].note).toBe('Grippe');
-    // Colleague's Krank is masked to ABW (-1) and note stripped
-    expect(res.entries[1].categoryId).toBe(MASKED_ABSENCE_CATEGORY.id);
-    expect(res.entries[1].note).toBe('');
-    // Colleague's Urlaub stays visible, private note stripped
-    expect(res.entries[2].categoryId).toBe(2);
-    expect(res.entries[2].note).toBe('');
-  });
+    const lead = mapUserRow(makeRow({ role: 'teamlead', team_id: 5, team_name: 'Vertrieb' }));
+    expect(lead.role).toBe('teamlead');
+    expect(lead.teamId).toBe(5);
+    expect(lead.teamName).toBe('Vertrieb');
+    expect(lead.visibility).toBe('team_full');
 
-  it('restricts self_only users strictly to their own entries', () => {
-    const user = makeUser({ role: 'user', personId: 1, visibility: 'self_only' });
-    const res = applyEntryVisibilityFilter(sampleEntries, sampleCats, user);
-    expect(res.includeMaskedCategory).toBe(false);
-    expect(res.entries).toHaveLength(1);
-    expect(res.entries[0].personId).toBe(1);
+    const emp = mapUserRow(makeRow({ role: 'user', visibility: 'team_full' }));
+    expect(emp.role).toBe('user');
+    // Normal users are ALWAYS restricted to self_only regardless of legacy DB visibility value
+    expect(emp.visibility).toBe('self_only');
   });
 });

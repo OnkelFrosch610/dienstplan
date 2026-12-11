@@ -21,6 +21,7 @@ import type {
   FederalStateCode,
   Person,
   SpecialLeaveStatus,
+  Team,
   ThemeMode,
   VacationAllowance,
   ViewMode,
@@ -78,6 +79,7 @@ export interface StoreState {
   federalState: FederalStateCode;
   settings: Record<string, string>;
 
+  teams: Team[];
   people: Person[];
   categories: Category[];
   entries: Entry[];
@@ -136,6 +138,7 @@ class AppStore {
       federalState: 'BY',
       settings: {},
 
+      teams: [],
       people: [],
       categories: [],
       entries: [],
@@ -206,6 +209,7 @@ class AppStore {
       this.state.workdaysOnly = payload.settings.workdays_only !== '0';
     }
 
+    this.state.teams = [];
     this.state.people = payload.people;
     this.state.categories = payload.categories;
     this.state.entries = payload.entries;
@@ -237,11 +241,16 @@ class AppStore {
     const rawState = payload.settings.federal_state ?? 'HE';
     this.state.federalState = isValidFederalState(rawState) ? rawState : 'HE';
 
+    this.state.teams = payload.teams ?? [];
     this.state.people = payload.people;
     this.state.categories = payload.categories;
     this.state.entries = payload.entries;
     this.state.allowances = payload.allowances ?? [];
     this.state.prevYearRemaining = payload.prevYearRemaining ?? {};
+
+    if (payload.user.role === 'user') {
+      this.state.yearViewScope = 'person';
+    }
 
     if (this.state.activeBrush === 'erase' && payload.categories.length > 0) {
       const urlaub = payload.categories.find(
@@ -291,11 +300,15 @@ class AppStore {
       this.state.settings = payload.settings;
       const rawState = payload.settings.federal_state ?? this.state.federalState;
       if (isValidFederalState(rawState)) this.state.federalState = rawState;
+      this.state.teams = payload.teams ?? [];
       this.state.people = payload.people;
       this.state.categories = payload.categories;
       this.state.entries = payload.entries;
       this.state.allowances = payload.allowances ?? [];
       this.state.prevYearRemaining = payload.prevYearRemaining ?? {};
+      if (payload.user.role === 'user') {
+        this.state.yearViewScope = 'person';
+      }
       this.rebuildMaps();
       this.emit();
     } catch (err) {
@@ -324,6 +337,20 @@ class AppStore {
     return this.state.cloudUser?.role === 'admin';
   }
 
+  isTeamlead(): boolean {
+    return this.state.appMode === 'company' && this.state.cloudUser?.role === 'teamlead';
+  }
+
+  canManageTeamData(): boolean {
+    if (this.state.appMode !== 'company') return true;
+    const role = this.state.cloudUser?.role;
+    return role === 'admin' || role === 'teamlead';
+  }
+
+  isStrictSingleUser(): boolean {
+    return this.state.appMode === 'company' && this.state.cloudUser?.role === 'user';
+  }
+
   canManageStructure(): boolean {
     return this.isAdmin();
   }
@@ -333,6 +360,11 @@ class AppStore {
     const u = this.state.cloudUser;
     if (!u) return false;
     if (u.role === 'admin') return true;
+    if (u.role === 'teamlead') {
+      if (u.personId !== null && u.personId === personId) return true;
+      const target = this.state.people.find((p) => p.id === personId);
+      return Boolean(target && u.teamId !== null && target.teamId === u.teamId);
+    }
     return Boolean(u.canEditSelf && u.personId !== null && u.personId === personId);
   }
 

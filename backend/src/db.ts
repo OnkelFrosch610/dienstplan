@@ -1,5 +1,4 @@
 import {
-  MASKED_ABSENCE_CATEGORY,
   type AuditLogEntry,
   type BatchEntryInput,
   type Category,
@@ -10,16 +9,26 @@ import {
   type LeaveRequestType,
   type Person,
   type SpecialLeaveStatus,
+  type Team,
   type UserRole,
   type UserVisibility,
   type VacationAllowance,
 } from './types';
 
+export const DEFAULT_PRIVACY_NOTICE =
+  'Zweck der Verarbeitung: Planung von Arbeitszeiten, Schichten, Urlaub und Abwesenheiten im Rahmen des Beschäftigungsverhältnisses (Art. 6 Abs. 1 lit. b DSGVO, § 26 BDSG). Gesundheitsbezogene Abwesenheiten (z. B. Krankheitstage, Art. 9 DSGVO) sind ausschließlich für Administratoren und die zuständige Teamleitung sichtbar und werden nicht an andere Mitarbeitende weitergegeben. Aufbewahrungsdauer: Dienstplan- und Abwesenheitsdaten werden nach Ablauf der konfigurierten Aufbewahrungsfrist automatisch gelöscht. Betroffenenrechte: Sie haben jederzeit das Recht auf Auskunft/Datenexport (Art. 15, 20 DSGVO), Berichtigung sowie Löschung (Art. 17 DSGVO).';
+
 export const SCHEMA_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS teams (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
   `CREATE TABLE IF NOT EXISTS people (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT '',
+    team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
     default_vacation_days REAL NOT NULL DEFAULT 30.0,
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -36,9 +45,10 @@ export const SCHEMA_STATEMENTS: string[] = [
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+    role TEXT NOT NULL CHECK (role IN ('admin', 'teamlead', 'user')),
     person_id INTEGER UNIQUE REFERENCES people(id) ON DELETE SET NULL,
-    visibility TEXT NOT NULL DEFAULT 'team_masked' CHECK (visibility IN ('self_only', 'team_masked', 'team_full')),
+    team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+    visibility TEXT NOT NULL DEFAULT 'self_only' CHECK (visibility IN ('self_only', 'team_masked', 'team_full')),
     can_edit_self INTEGER NOT NULL DEFAULT 1 CHECK (can_edit_self IN (0, 1)),
     must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
@@ -119,24 +129,108 @@ export function normalizeDayFraction(val: unknown): number {
 
 /**
  * Automatically initializes all required SQLite/D1 tables on a fresh database
- * and safely migrates existing databases (adding `day_fraction` if missing).
+ * and safely migrates existing pre-v1.5 databases (adding `day_fraction`,
+ * `teams`, `team_id`, and upgrading the `users.role` CHECK constraint to include `teamlead`).
  */
 export async function ensureSchema(db: D1Database): Promise<void> {
   await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
-  // Safe additive migration for pre-v1.3 databases
-  const { results } = await db
+
+  // 1. Safe additive migration: entries.day_fraction (v1.3)
+  const entriesCols = await db
     .prepare('PRAGMA table_info(entries)')
     .all<{ name: string }>();
-  const hasDayFraction = (results ?? []).some((col) => col.name === 'day_fraction');
-  if (!hasDayFraction) {
+  if (!(entriesCols.results ?? []).some((col) => col.name === 'day_fraction')) {
     try {
       await db
         .prepare('ALTER TABLE entries ADD COLUMN day_fraction REAL NOT NULL DEFAULT 1.0')
         .run();
     } catch {
-      // Ignore concurrent migration race if column already added
+      // ignore concurrent migration race
     }
   }
+
+  // 2. Safe additive migration: people.team_id (v1.5)
+  const peopleCols = await db
+    .prepare('PRAGMA table_info(people)')
+    .all<{ name: string }>();
+  if (!(peopleCols.results ?? []).some((col) => col.name === 'team_id')) {
+    try {
+      await db
+        .prepare('ALTER TABLE people ADD COLUMN team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL')
+        .run();
+    } catch {
+      // ignore concurrent migration race
+    }
+  }
+
+  // 3. Safe migration: users.team_id + CHECK(role IN ('admin', 'teamlead', 'user')) (v1.5)
+  const usersMeta = await db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+    .first<{ sql: string }>();
+  const usersCols = await db
+    .prepare('PRAGMA table_info(users)')
+    .all<{ name: string }>();
+  const hasUserTeamId = (usersCols.results ?? []).some((col) => col.name === 'team_id');
+  const hasTeamleadConstraint = Boolean(usersMeta?.sql && usersMeta.sql.includes('teamlead'));
+
+  if (!hasTeamleadConstraint) {
+    // Rebuild users table cleanly preserving all existing IDs, hashes, and FKs
+    const selectTeamExpr = hasUserTeamId ? 'team_id' : 'NULL';
+    try {
+      await db.batch([
+        db.prepare('PRAGMA foreign_keys = OFF'),
+        db.prepare(
+          `CREATE TABLE IF NOT EXISTS users_v15_migration (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'teamlead', 'user')),
+            person_id INTEGER UNIQUE REFERENCES people(id) ON DELETE SET NULL,
+            team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+            visibility TEXT NOT NULL DEFAULT 'self_only' CHECK (visibility IN ('self_only', 'team_masked', 'team_full')),
+            can_edit_self INTEGER NOT NULL DEFAULT 1 CHECK (can_edit_self IN (0, 1)),
+            must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          )`
+        ),
+        db.prepare(
+          `INSERT INTO users_v15_migration (id, username, password_hash, role, person_id, team_id, visibility, can_edit_self, must_change_password, is_active, created_at)
+           SELECT id, username, password_hash, role, person_id, ${selectTeamExpr}, visibility, can_edit_self, must_change_password, is_active, created_at
+           FROM users`
+        ),
+        db.prepare('DROP TABLE users'),
+        db.prepare('ALTER TABLE users_v15_migration RENAME TO users'),
+        db.prepare('PRAGMA foreign_keys = ON'),
+      ]);
+    } catch (err) {
+      console.error(JSON.stringify({ message: 'users_v15_migration_retry_note', error: String(err) }));
+      // Fallback: ensure team_id column at minimum if table rebuild raced
+      if (!hasUserTeamId) {
+        try {
+          await db
+            .prepare('ALTER TABLE users ADD COLUMN team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL')
+            .run();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } else if (!hasUserTeamId) {
+    try {
+      await db
+        .prepare('ALTER TABLE users ADD COLUMN team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL')
+        .run();
+    } catch {
+      // ignore
+    }
+  }
+
+  // Ensure indexes on team_id after columns exist
+  await db.batch([
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_people_team ON people(team_id)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_users_team ON users(team_id)'),
+  ]);
 }
 
 export interface DbUserRow {
@@ -146,6 +240,8 @@ export interface DbUserRow {
   role: UserRole;
   person_id: number | null;
   person_name: string | null;
+  team_id: number | null;
+  team_name: string | null;
   visibility: UserVisibility;
   can_edit_self: number;
   must_change_password: number;
@@ -154,13 +250,22 @@ export interface DbUserRow {
 }
 
 export function mapUserRow(row: DbUserRow): CloudUser {
+  const role: UserRole =
+    row.role === 'admin' || row.role === 'teamlead' ? row.role : 'user';
   return {
     id: Number(row.id),
     username: row.username,
-    role: row.role,
-    personId: row.person_id !== null ? Number(row.person_id) : null,
+    role,
+    personId: row.person_id !== null && row.person_id !== undefined ? Number(row.person_id) : null,
     personName: row.person_name ?? null,
-    visibility: row.visibility,
+    teamId: row.team_id !== null && row.team_id !== undefined ? Number(row.team_id) : null,
+    teamName: row.team_name ?? null,
+    visibility:
+      role === 'admin'
+        ? 'team_full'
+        : role === 'teamlead'
+        ? 'team_full'
+        : 'self_only',
     canEditSelf: Number(row.can_edit_self) === 1,
     mustChangePassword: Number(row.must_change_password) === 1,
     isActive: Number(row.is_active) === 1,
@@ -243,117 +348,251 @@ export async function listAllCategories(db: D1Database): Promise<Category[]> {
   }));
 }
 
-export async function listPeopleForUser(db: D1Database, user: CloudUser): Promise<Person[]> {
+export async function listTeams(db: D1Database): Promise<Team[]> {
   const { results } = await db
     .prepare(
-      'SELECT id, name, role, default_vacation_days, sort_order, created_at FROM people ORDER BY sort_order ASC, id ASC'
+      `SELECT t.id, t.name, t.created_at,
+              (SELECT COUNT(*) FROM people p WHERE p.team_id = t.id) as member_count
+       FROM teams t
+       ORDER BY t.name ASC`
     )
-    .all<{
-      id: number;
-      name: string;
-      role: string;
-      default_vacation_days: number;
-      sort_order: number;
-      created_at: string;
-    }>();
+    .all<{ id: number; name: string; created_at: string; member_count: number }>();
 
-  let people: Person[] = (results ?? []).map((r) => ({
+  return (results ?? []).map((r) => ({
+    id: Number(r.id),
+    name: r.name,
+    memberCount: Number(r.member_count ?? 0),
+    createdAt: r.created_at,
+  }));
+}
+
+export async function listTeamsForUser(db: D1Database, user: CloudUser): Promise<Team[]> {
+  if (user.role === 'admin') {
+    return listTeams(db);
+  }
+  if (user.teamId === null) return [];
+  const row = await db
+    .prepare(
+      `SELECT t.id, t.name, t.created_at,
+              (SELECT COUNT(*) FROM people p WHERE p.team_id = t.id) as member_count
+       FROM teams t WHERE t.id = ?`
+    )
+    .bind(user.teamId)
+    .first<{ id: number; name: string; created_at: string; member_count: number }>();
+  if (!row) return [];
+  return [
+    {
+      id: Number(row.id),
+      name: row.name,
+      // Data minimization: normal users don't need total team member count
+      memberCount: user.role === 'teamlead' ? Number(row.member_count ?? 0) : undefined,
+      createdAt: row.created_at,
+    },
+  ];
+}
+
+/**
+ * Strict server-side RBAC check: determines whether `user` is permitted to read or manage `targetPersonId`.
+ * - admin: all people
+ * - teamlead: only members of their own team (`team_id`) or themselves
+ * - user: strictly only themselves
+ */
+export async function canUserAccessPerson(
+  db: D1Database,
+  user: CloudUser,
+  targetPersonId: number
+): Promise<boolean> {
+  if (user.role === 'admin') return true;
+  if (user.personId !== null && targetPersonId === user.personId) return true;
+  if (user.role === 'teamlead' && user.teamId !== null) {
+    const row = await db
+      .prepare('SELECT team_id FROM people WHERE id = ?')
+      .bind(targetPersonId)
+      .first<{ team_id: number | null }>();
+    return Boolean(row && row.team_id !== null && Number(row.team_id) === user.teamId);
+  }
+  return false;
+}
+
+/**
+ * Strict server-side data minimization (Art. 5 DSGVO):
+ * - admin: all people
+ * - teamlead: strictly own team members (plus self)
+ * - user: strictly ONLY themselves (zero colleague names/records ever leave the server!)
+ */
+export async function listPeopleForUser(db: D1Database, user: CloudUser): Promise<Person[]> {
+  let stmt: D1PreparedStatement;
+  if (user.role === 'admin') {
+    stmt = db.prepare(
+      `SELECT p.id, p.name, p.role, p.team_id, t.name as team_name,
+              p.default_vacation_days, p.sort_order, p.created_at
+       FROM people p
+       LEFT JOIN teams t ON t.id = p.team_id
+       ORDER BY p.sort_order ASC, p.id ASC`
+    );
+  } else if (user.role === 'teamlead') {
+    if (user.teamId !== null && user.personId !== null) {
+      stmt = db
+        .prepare(
+          `SELECT p.id, p.name, p.role, p.team_id, t.name as team_name,
+                  p.default_vacation_days, p.sort_order, p.created_at
+           FROM people p
+           LEFT JOIN teams t ON t.id = p.team_id
+           WHERE p.team_id = ? OR p.id = ?
+           ORDER BY p.sort_order ASC, p.id ASC`
+        )
+        .bind(user.teamId, user.personId);
+    } else if (user.teamId !== null) {
+      stmt = db
+        .prepare(
+          `SELECT p.id, p.name, p.role, p.team_id, t.name as team_name,
+                  p.default_vacation_days, p.sort_order, p.created_at
+           FROM people p
+           LEFT JOIN teams t ON t.id = p.team_id
+           WHERE p.team_id = ?
+           ORDER BY p.sort_order ASC, p.id ASC`
+        )
+        .bind(user.teamId);
+    } else if (user.personId !== null) {
+      stmt = db
+        .prepare(
+          `SELECT p.id, p.name, p.role, p.team_id, t.name as team_name,
+                  p.default_vacation_days, p.sort_order, p.created_at
+           FROM people p
+           LEFT JOIN teams t ON t.id = p.team_id
+           WHERE p.id = ?`
+        )
+        .bind(user.personId);
+    } else {
+      return [];
+    }
+  } else {
+    // role === 'user': strictly own person record only!
+    if (user.personId === null) return [];
+    stmt = db
+      .prepare(
+        `SELECT p.id, p.name, p.role, p.team_id, t.name as team_name,
+                p.default_vacation_days, p.sort_order, p.created_at
+         FROM people p
+         LEFT JOIN teams t ON t.id = p.team_id
+         WHERE p.id = ?`
+      )
+      .bind(user.personId);
+  }
+
+  const { results } = await stmt.all<{
+    id: number;
+    name: string;
+    role: string;
+    team_id: number | null;
+    team_name: string | null;
+    default_vacation_days: number;
+    sort_order: number;
+    created_at: string;
+  }>();
+
+  return (results ?? []).map((r) => ({
     id: Number(r.id),
     name: r.name,
     role: r.role,
     isSelf: user.personId !== null && Number(r.id) === user.personId,
+    teamId: r.team_id !== null && r.team_id !== undefined ? Number(r.team_id) : null,
+    teamName: r.team_name ?? null,
     defaultVacationDays: Number(r.default_vacation_days ?? 30),
     sortOrder: Number(r.sort_order),
     createdAt: r.created_at,
   }));
-
-  if (user.role !== 'admin' && user.visibility === 'self_only') {
-    people = people.filter((p) => p.id === user.personId);
-  }
-
-  return people;
-}
-
-export function applyEntryVisibilityFilter(
-  entries: Entry[],
-  categories: Category[],
-  user: CloudUser
-): { entries: Entry[]; includeMaskedCategory: boolean } {
-  if (user.role === 'admin') {
-    return { entries, includeMaskedCategory: false };
-  }
-
-  if (user.visibility === 'self_only') {
-    return {
-      entries: entries.filter((e) => user.personId !== null && e.personId === user.personId),
-      includeMaskedCategory: false,
-    };
-  }
-
-  if (user.visibility === 'team_full') {
-    return {
-      entries: entries.map((e) =>
-        user.personId !== null && e.personId === user.personId ? e : { ...e, note: '' }
-      ),
-      includeMaskedCategory: false,
-    };
-  }
-
-  // team_masked: mask sensitive categories (e.g. Krank) for colleagues & hide colleagues' private notes
-  const sensitiveCatIds = new Set(categories.filter((c) => c.isSensitive).map((c) => c.id));
-  let usedMask = false;
-
-  const filtered = entries.map((e) => {
-    if (user.personId !== null && e.personId === user.personId) {
-      return e;
-    }
-    if (e.categoryId !== null && sensitiveCatIds.has(e.categoryId)) {
-      usedMask = true;
-      return {
-        ...e,
-        categoryId: MASKED_ABSENCE_CATEGORY.id,
-        note: '',
-      };
-    }
-    return { ...e, note: '' };
-  });
-
-  return { entries: filtered, includeMaskedCategory: usedMask };
 }
 
 export async function listEntriesForYear(
   db: D1Database,
   year: number,
-  user: CloudUser,
-  categories: Category[]
-): Promise<{ entries: Entry[]; includeMaskedCategory: boolean }> {
+  user: CloudUser
+): Promise<Entry[]> {
   const start = `${String(year).padStart(4, '0')}-01-01`;
   const end = `${String(year).padStart(4, '0')}-12-31`;
-  return listEntriesInRange(db, start, end, user, categories);
+  return listEntriesInRange(db, start, end, user);
 }
 
+/**
+ * Strict SQL-level RBAC filtering for entries (Art. 5 & Art. 9 DSGVO):
+ * - admin: all entries across all teams (including sick days)
+ * - teamlead: strictly entries for members of their own team (including sick days)
+ * - user: strictly ONLY own entries (no colleague entries or health data ever queried/returned!)
+ */
 export async function listEntriesInRange(
   db: D1Database,
   startDate: string,
   endDate: string,
-  user: CloudUser,
-  categories: Category[]
-): Promise<{ entries: Entry[]; includeMaskedCategory: boolean }> {
-  const { results } = await db
-    .prepare(
-      'SELECT id, person_id, date, category_id, note, COALESCE(day_fraction, 1.0) as day_fraction FROM entries WHERE date >= ? AND date <= ? ORDER BY date ASC, person_id ASC'
-    )
-    .bind(startDate, endDate)
-    .all<{
-      id: number;
-      person_id: number;
-      date: string;
-      category_id: number | null;
-      note: string;
-      day_fraction: number;
-    }>();
+  user: CloudUser
+): Promise<Entry[]> {
+  let stmt: D1PreparedStatement;
 
-  const raw: Entry[] = (results ?? []).map((r) => ({
+  if (user.role === 'admin') {
+    stmt = db
+      .prepare(
+        `SELECT e.id, e.person_id, e.date, e.category_id, e.note, COALESCE(e.day_fraction, 1.0) as day_fraction
+         FROM entries e
+         WHERE e.date >= ? AND e.date <= ?
+         ORDER BY e.date ASC, e.person_id ASC`
+      )
+      .bind(startDate, endDate);
+  } else if (user.role === 'teamlead') {
+    if (user.teamId !== null && user.personId !== null) {
+      stmt = db
+        .prepare(
+          `SELECT e.id, e.person_id, e.date, e.category_id, e.note, COALESCE(e.day_fraction, 1.0) as day_fraction
+           FROM entries e
+           JOIN people p ON p.id = e.person_id
+           WHERE e.date >= ? AND e.date <= ? AND (p.team_id = ? OR e.person_id = ?)
+           ORDER BY e.date ASC, e.person_id ASC`
+        )
+        .bind(startDate, endDate, user.teamId, user.personId);
+    } else if (user.teamId !== null) {
+      stmt = db
+        .prepare(
+          `SELECT e.id, e.person_id, e.date, e.category_id, e.note, COALESCE(e.day_fraction, 1.0) as day_fraction
+           FROM entries e
+           JOIN people p ON p.id = e.person_id
+           WHERE e.date >= ? AND e.date <= ? AND p.team_id = ?
+           ORDER BY e.date ASC, e.person_id ASC`
+        )
+        .bind(startDate, endDate, user.teamId);
+    } else if (user.personId !== null) {
+      stmt = db
+        .prepare(
+          `SELECT e.id, e.person_id, e.date, e.category_id, e.note, COALESCE(e.day_fraction, 1.0) as day_fraction
+           FROM entries e
+           WHERE e.date >= ? AND e.date <= ? AND e.person_id = ?
+           ORDER BY e.date ASC, e.person_id ASC`
+        )
+        .bind(startDate, endDate, user.personId);
+    } else {
+      return [];
+    }
+  } else {
+    // role === 'user': strictly own entries ONLY
+    if (user.personId === null) return [];
+    stmt = db
+      .prepare(
+        `SELECT e.id, e.person_id, e.date, e.category_id, e.note, COALESCE(e.day_fraction, 1.0) as day_fraction
+         FROM entries e
+         WHERE e.date >= ? AND e.date <= ? AND e.person_id = ?
+         ORDER BY e.date ASC`
+      )
+      .bind(startDate, endDate, user.personId);
+  }
+
+  const { results } = await stmt.all<{
+    id: number;
+    person_id: number;
+    date: string;
+    category_id: number | null;
+    note: string;
+    day_fraction: number;
+  }>();
+
+  return (results ?? []).map((r) => ({
     id: Number(r.id),
     personId: Number(r.person_id),
     date: r.date,
@@ -361,8 +600,6 @@ export async function listEntriesInRange(
     note: r.note ?? '',
     dayFraction: normalizeDayFraction(r.day_fraction),
   }));
-
-  return applyEntryVisibilityFilter(raw, categories, user);
 }
 
 export async function listVacationAllowances(
@@ -370,21 +607,42 @@ export async function listVacationAllowances(
   year: number,
   user: CloudUser
 ): Promise<VacationAllowance[]> {
-  const { results } = await db
-    .prepare(
-      'SELECT person_id, year, annual_days, carryover_days, special_leave_status, special_leave_note FROM vacation_allowances WHERE year = ?'
-    )
-    .bind(year)
-    .all<{
-      person_id: number;
-      year: number;
-      annual_days: number;
-      carryover_days: number;
-      special_leave_status: string;
-      special_leave_note: string;
-    }>();
+  let stmt: D1PreparedStatement;
 
-  let list: VacationAllowance[] = (results ?? []).map((r) => ({
+  if (user.role === 'admin') {
+    stmt = db
+      .prepare(
+        'SELECT person_id, year, annual_days, carryover_days, special_leave_status, special_leave_note FROM vacation_allowances WHERE year = ?'
+      )
+      .bind(year);
+  } else if (user.role === 'teamlead' && user.teamId !== null) {
+    stmt = db
+      .prepare(
+        `SELECT va.person_id, va.year, va.annual_days, va.carryover_days, va.special_leave_status, va.special_leave_note
+         FROM vacation_allowances va
+         JOIN people p ON p.id = va.person_id
+         WHERE va.year = ? AND (p.team_id = ? OR va.person_id = ?)`
+      )
+      .bind(year, user.teamId, user.personId ?? -1);
+  } else {
+    if (user.personId === null) return [];
+    stmt = db
+      .prepare(
+        'SELECT person_id, year, annual_days, carryover_days, special_leave_status, special_leave_note FROM vacation_allowances WHERE year = ? AND person_id = ?'
+      )
+      .bind(year, user.personId);
+  }
+
+  const { results } = await stmt.all<{
+    person_id: number;
+    year: number;
+    annual_days: number;
+    carryover_days: number;
+    special_leave_status: string;
+    special_leave_note: string;
+  }>();
+
+  return (results ?? []).map((r) => ({
     personId: Number(r.person_id),
     year: Number(r.year),
     annualDays: Number(r.annual_days),
@@ -395,13 +653,6 @@ export async function listVacationAllowances(
         : 'pending',
     specialLeaveNote: r.special_leave_note ?? '',
   }));
-
-  // Non-admins only receive their own private vacation balance
-  if (user.role !== 'admin') {
-    list = list.filter((a) => user.personId !== null && a.personId === user.personId);
-  }
-
-  return list;
 }
 
 function isRegularVacCat(cat: Category): boolean {
@@ -427,25 +678,20 @@ export async function computePrevYearRemaining(
   const people = await listPeopleForUser(db, user);
   const prevAllowances = await listVacationAllowances(db, prevYear, user);
   const allowanceMap = new Map(prevAllowances.map((a) => [a.personId, a]));
-
-  const { results: prevEntries } = await db
-    .prepare(
-      'SELECT person_id, category_id, COALESCE(day_fraction, 1.0) as day_fraction FROM entries WHERE date >= ? AND date <= ?'
-    )
-    .bind(start, end)
-    .all<{ person_id: number; category_id: number | null; day_fraction: number }>();
+  const prevEntries = await listEntriesInRange(db, start, end, user);
 
   const usedByPerson = new Map<number, number>();
-  for (const e of prevEntries ?? []) {
-    if (e.category_id !== null && vacCatIds.has(Number(e.category_id))) {
-      const pid = Number(e.person_id);
-      usedByPerson.set(pid, (usedByPerson.get(pid) ?? 0) + normalizeDayFraction(e.day_fraction));
+  for (const e of prevEntries) {
+    if (e.categoryId !== null && vacCatIds.has(e.categoryId)) {
+      usedByPerson.set(
+        e.personId,
+        (usedByPerson.get(e.personId) ?? 0) + normalizeDayFraction(e.dayFraction)
+      );
     }
   }
 
   const out: Record<number, number> = {};
   for (const p of people) {
-    if (user.role !== 'admin' && p.id !== user.personId) continue;
     const allow = allowanceMap.get(p.id);
     const used = usedByPerson.get(p.id) ?? 0;
     if (!allow && used === 0) continue;
@@ -466,24 +712,33 @@ export async function upsertEntriesBatch(
 ): Promise<void> {
   if (items.length === 0) return;
 
+  // Verify RBAC for every distinct target personId before writing anything
+  const checkedPersonIds = new Set<number>();
   for (const item of items) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
       throw new Error(`Ungültiges Datumsformat: ${item.date}`);
     }
-    if (actingUser.role !== 'admin') {
-      if (!actingUser.canEditSelf) {
-        throw new Error('FORBIDDEN: Du hast aktuell nur Leserechte.');
-      }
-      if (actingUser.personId === null || item.personId !== actingUser.personId) {
-        throw new Error('FORBIDDEN: Du darfst nur deine eigenen Einträge bearbeiten.');
-      }
-    }
-    if (item.categoryId === MASKED_ABSENCE_CATEGORY.id) {
+    if (item.categoryId === -1) {
       throw new Error('Ungültige Kategorie.');
+    }
+    if (!checkedPersonIds.has(item.personId)) {
+      if (actingUser.role === 'user') {
+        if (!actingUser.canEditSelf) {
+          throw new Error('FORBIDDEN: Du hast aktuell nur Leserechte.');
+        }
+        if (actingUser.personId === null || item.personId !== actingUser.personId) {
+          throw new Error('FORBIDDEN: Du darfst nur deine eigenen Einträge bearbeiten.');
+        }
+      } else if (actingUser.role === 'teamlead') {
+        const allowed = await canUserAccessPerson(db, actingUser, item.personId);
+        if (!allowed) {
+          throw new Error('FORBIDDEN: Du darfst nur Mitglieder deines eigenen Teams bearbeiten.');
+        }
+      }
+      checkedPersonIds.add(item.personId);
     }
   }
 
-  // Fetch existing entries for involved dates to preserve notes & fractions when omitted
   const stmts: D1PreparedStatement[] = [];
   for (const item of items) {
     const existing =
@@ -532,7 +787,6 @@ export async function upsertEntriesBatch(
     }
   }
 
-  // D1 batch executes atomically in a transaction
   await db.batch(stmts);
 }
 
@@ -540,10 +794,12 @@ export async function listAllUsers(db: D1Database): Promise<CloudUser[]> {
   const { results } = await db
     .prepare(
       `SELECT u.id, u.username, u.password_hash, u.role, u.person_id, p.name as person_name,
+              COALESCE(u.team_id, p.team_id) as team_id, t.name as team_name,
               u.visibility, u.can_edit_self, u.must_change_password, u.is_active, u.created_at
        FROM users u
        LEFT JOIN people p ON p.id = u.person_id
-       ORDER BY u.role ASC, u.username ASC`
+       LEFT JOIN teams t ON t.id = COALESCE(u.team_id, p.team_id)
+       ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'teamlead' THEN 1 ELSE 2 END ASC, u.username ASC`
     )
     .all<DbUserRow>();
 
@@ -596,7 +852,6 @@ export async function writeAuditLog(
       )
       .run();
   } catch (err) {
-    // Never block primary operation if audit write hits a transient issue
     console.error(JSON.stringify({ message: 'audit_log_write_failed', error: String(err) }));
   }
 }
@@ -723,11 +978,22 @@ export async function listLeaveRequests(
   const clauses: string[] = [];
   const bindings: unknown[] = [];
 
-  if (user.role !== 'admin') {
+  if (user.role === 'teamlead') {
+    if (user.teamId !== null) {
+      clauses.push('(p.team_id = ? OR lr.person_id = ?)');
+      bindings.push(user.teamId, user.personId ?? -1);
+    } else if (user.personId !== null) {
+      clauses.push('lr.person_id = ?');
+      bindings.push(user.personId);
+    } else {
+      return [];
+    }
+  } else if (user.role === 'user') {
     if (user.personId === null) return [];
     clauses.push('lr.person_id = ?');
     bindings.push(user.personId);
   }
+
   if (year !== undefined) {
     const yStart = `${String(year).padStart(4, '0')}-01-01`;
     const yEnd = `${String(year).padStart(4, '0')}-12-31`;
@@ -742,9 +1008,346 @@ export async function listLeaveRequests(
   return (results ?? []).map(mapLeaveRequestRow);
 }
 
-export async function countPendingLeaveRequests(db: D1Database): Promise<number> {
+export async function countPendingLeaveRequestsForUser(
+  db: D1Database,
+  user: CloudUser
+): Promise<number> {
+  if (user.role === 'admin') {
+    const row = await db
+      .prepare("SELECT COUNT(*) as cnt FROM leave_requests WHERE status = 'pending'")
+      .first<{ cnt: number }>();
+    return Number(row?.cnt ?? 0);
+  }
+  if (user.role === 'teamlead' && user.teamId !== null) {
+    const row = await db
+      .prepare(
+        `SELECT COUNT(*) as cnt
+         FROM leave_requests lr
+         JOIN people p ON p.id = lr.person_id
+         WHERE lr.status = 'pending' AND p.team_id = ?`
+      )
+      .bind(user.teamId)
+      .first<{ cnt: number }>();
+    return Number(row?.cnt ?? 0);
+  }
+  return 0;
+}
+
+/**
+ * Art. 15 & Art. 20 DSGVO: Exports all personal data stored about the authenticated user.
+ */
+export async function exportUserPersonalData(
+  db: D1Database,
+  user: CloudUser
+): Promise<{
+  exportedAt: string;
+  account: {
+    id: number;
+    username: string;
+    role: UserRole;
+    teamName: string | null;
+    createdAt: string;
+  };
+  profile: {
+    personId: number;
+    name: string;
+    jobRole: string;
+    defaultVacationDays: number;
+    teamName: string | null;
+    createdAt: string;
+  } | null;
+  entries: Array<{
+    date: string;
+    categoryName: string | null;
+    categoryCode: string | null;
+    dayFraction: number;
+    note: string;
+    updatedAt: string;
+  }>;
+  vacationAllowances: Array<{
+    year: number;
+    annualDays: number;
+    carryoverDays: number;
+    specialLeaveStatus: string;
+    specialLeaveNote: string;
+  }>;
+  leaveRequests: Array<{
+    id: number;
+    startDate: string;
+    endDate: string;
+    dayCount: number;
+    requestType: string;
+    halfDay: boolean;
+    status: string;
+    employeeNote: string;
+    adminNote: string;
+    createdAt: string;
+  }>;
+}> {
+  let profile: {
+    personId: number;
+    name: string;
+    jobRole: string;
+    defaultVacationDays: number;
+    teamName: string | null;
+    createdAt: string;
+  } | null = null;
+
+  let entries: Array<{
+    date: string;
+    categoryName: string | null;
+    categoryCode: string | null;
+    dayFraction: number;
+    note: string;
+    updatedAt: string;
+  }> = [];
+
+  let vacationAllowances: Array<{
+    year: number;
+    annualDays: number;
+    carryoverDays: number;
+    specialLeaveStatus: string;
+    specialLeaveNote: string;
+  }> = [];
+
+  let leaveRequests: Array<{
+    id: number;
+    startDate: string;
+    endDate: string;
+    dayCount: number;
+    requestType: string;
+    halfDay: boolean;
+    status: string;
+    employeeNote: string;
+    adminNote: string;
+    createdAt: string;
+  }> = [];
+
+  if (user.personId !== null) {
+    const pRow = await db
+      .prepare(
+        `SELECT p.id, p.name, p.role, p.default_vacation_days, t.name as team_name, p.created_at
+         FROM people p LEFT JOIN teams t ON t.id = p.team_id WHERE p.id = ?`
+      )
+      .bind(user.personId)
+      .first<{
+        id: number;
+        name: string;
+        role: string;
+        default_vacation_days: number;
+        team_name: string | null;
+        created_at: string;
+      }>();
+
+    if (pRow) {
+      profile = {
+        personId: Number(pRow.id),
+        name: pRow.name,
+        jobRole: pRow.role,
+        defaultVacationDays: Number(pRow.default_vacation_days),
+        teamName: pRow.team_name ?? null,
+        createdAt: pRow.created_at,
+      };
+    }
+
+    const eRows = await db
+      .prepare(
+        `SELECT e.date, c.name as cat_name, c.short_code as cat_code,
+                COALESCE(e.day_fraction, 1.0) as day_fraction, e.note, e.updated_at
+         FROM entries e
+         LEFT JOIN categories c ON c.id = e.category_id
+         WHERE e.person_id = ?
+         ORDER BY e.date ASC`
+      )
+      .bind(user.personId)
+      .all<{
+        date: string;
+        cat_name: string | null;
+        cat_code: string | null;
+        day_fraction: number;
+        note: string;
+        updated_at: string;
+      }>();
+
+    entries = (eRows.results ?? []).map((r) => ({
+      date: r.date,
+      categoryName: r.cat_name ?? null,
+      categoryCode: r.cat_code ?? null,
+      dayFraction: normalizeDayFraction(r.day_fraction),
+      note: r.note ?? '',
+      updatedAt: r.updated_at ?? '',
+    }));
+
+    const aRows = await db
+      .prepare(
+        `SELECT year, annual_days, carryover_days, special_leave_status, special_leave_note
+         FROM vacation_allowances WHERE person_id = ? ORDER BY year ASC`
+      )
+      .bind(user.personId)
+      .all<{
+        year: number;
+        annual_days: number;
+        carryover_days: number;
+        special_leave_status: string;
+        special_leave_note: string;
+      }>();
+
+    vacationAllowances = (aRows.results ?? []).map((r) => ({
+      year: Number(r.year),
+      annualDays: Number(r.annual_days),
+      carryoverDays: Number(r.carryover_days),
+      specialLeaveStatus: r.special_leave_status,
+      specialLeaveNote: r.special_leave_note ?? '',
+    }));
+
+    const lrRows = await db
+      .prepare(
+        `SELECT id, start_date, end_date, day_count, request_type, half_day, status, employee_note, admin_note, created_at
+         FROM leave_requests WHERE person_id = ? ORDER BY start_date ASC`
+      )
+      .bind(user.personId)
+      .all<{
+        id: number;
+        start_date: string;
+        end_date: string;
+        day_count: number;
+        request_type: string;
+        half_day: number;
+        status: string;
+        employee_note: string;
+        admin_note: string;
+        created_at: string;
+      }>();
+
+    leaveRequests = (lrRows.results ?? []).map((r) => ({
+      id: Number(r.id),
+      startDate: r.start_date,
+      endDate: r.end_date,
+      dayCount: Number(r.day_count),
+      requestType: r.request_type,
+      halfDay: Number(r.half_day) === 1,
+      status: r.status,
+      employeeNote: r.employee_note ?? '',
+      adminNote: r.admin_note ?? '',
+      createdAt: r.created_at,
+    }));
+  }
+
+  return {
+    exportedAt: new Date().toISOString(),
+    account: {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      teamName: user.teamName,
+      createdAt: user.createdAt,
+    },
+    profile,
+    entries,
+    vacationAllowances,
+    leaveRequests,
+  };
+}
+
+/**
+ * Art. 17 DSGVO: Erases or anonymizes a departed employee's account and personal data.
+ */
+export async function gdprEraseUser(
+  db: D1Database,
+  targetUserId: number,
+  mode: 'delete' | 'anonymize'
+): Promise<{ personId: number | null; deletedEntries: number }> {
   const row = await db
-    .prepare("SELECT COUNT(*) as cnt FROM leave_requests WHERE status = 'pending'")
-    .first<{ cnt: number }>();
-  return Number(row?.cnt ?? 0);
+    .prepare('SELECT id, person_id FROM users WHERE id = ?')
+    .bind(targetUserId)
+    .first<{ id: number; person_id: number | null }>();
+  if (!row) throw new Error('NOT_FOUND');
+
+  const personId = row.person_id !== null ? Number(row.person_id) : null;
+  let deletedEntries = 0;
+
+  if (mode === 'delete') {
+    if (personId !== null) {
+      const cnt = await db
+        .prepare('SELECT COUNT(*) as c FROM entries WHERE person_id = ?')
+        .bind(personId)
+        .first<{ c: number }>();
+      deletedEntries = Number(cnt?.c ?? 0);
+      await db.batch([
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetUserId),
+        db.prepare('DELETE FROM leave_requests WHERE person_id = ? OR requested_by_user_id = ?').bind(personId, targetUserId),
+        db.prepare('UPDATE audit_logs SET target_person_name = ? WHERE target_person_id = ?').bind('[Gelöscht nach DSGVO]', personId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(targetUserId),
+        db.prepare('DELETE FROM people WHERE id = ?').bind(personId),
+      ]);
+    } else {
+      await db.batch([
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetUserId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(targetUserId),
+      ]);
+    }
+  } else {
+    // Anonymize: remove login, sessions, name, role, notes, and sensitive (health/Krank) entries
+    if (personId !== null) {
+      const sensitiveDel = await db
+        .prepare(
+          `DELETE FROM entries
+           WHERE person_id = ?
+             AND category_id IN (SELECT id FROM categories WHERE is_sensitive = 1)`
+        )
+        .bind(personId)
+        .run();
+      deletedEntries = Number(sensitiveDel.meta.changes ?? 0);
+
+      await db.batch([
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetUserId),
+        db.prepare('DELETE FROM leave_requests WHERE person_id = ? OR requested_by_user_id = ?').bind(personId, targetUserId),
+        db.prepare("UPDATE entries SET note = '' WHERE person_id = ?").bind(personId),
+        db.prepare("UPDATE vacation_allowances SET special_leave_note = '' WHERE person_id = ?").bind(personId),
+        db
+          .prepare("UPDATE people SET name = ?, role = '', team_id = NULL WHERE id = ?")
+          .bind(`Ehemalige Person #${personId}`, personId),
+        db
+          .prepare('UPDATE audit_logs SET target_person_name = ? WHERE target_person_id = ?')
+          .bind(`Ehemalige Person #${personId}`, personId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(targetUserId),
+      ]);
+    } else {
+      await db.batch([
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetUserId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(targetUserId),
+      ]);
+    }
+  }
+
+  return { personId, deletedEntries };
+}
+
+/**
+ * Retention policy cleanup (DSGVO Löschkonzept):
+ * Deletes roster entries & completed leave requests older than `retentionMonths` months.
+ */
+export async function runRetentionCleanup(
+  db: D1Database,
+  retentionMonths: number
+): Promise<{ cutoffDate: string; deletedEntries: number; deletedRequests: number }> {
+  const months = Math.max(1, Math.min(120, Math.round(retentionMonths)));
+  const cutoff = new Date();
+  cutoff.setUTCMonth(cutoff.getUTCMonth() - months);
+  const cutoffDate = cutoff.toISOString().slice(0, 10);
+
+  const eRes = await db
+    .prepare('DELETE FROM entries WHERE date < ?')
+    .bind(cutoffDate)
+    .run();
+  const lrRes = await db
+    .prepare("DELETE FROM leave_requests WHERE end_date < ? AND status != 'pending'")
+    .bind(cutoffDate)
+    .run();
+
+  return {
+    cutoffDate,
+    deletedEntries: Number(eRes.meta.changes ?? 0),
+    deletedRequests: Number(lrRes.meta.changes ?? 0),
+  };
 }

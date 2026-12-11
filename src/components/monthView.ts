@@ -260,6 +260,7 @@ export function renderMonthView(callbacks: MonthViewCallbacks): HTMLElement {
                   <div class="person-name-row">
                     <span class="person-name">${escapeHtml(person.name)}</span>
                     ${person.isSelf ? '<span class="self-badge">Ich</span>' : ''}
+                    ${person.teamName && !store.isStrictSingleUser() ? `<span class="req-type-pill" style="font-size:9.5px;padding:0.5px 5px">${escapeHtml(person.teamName)}</span>` : ''}
                   </div>
                   ${person.role ? `<div class="person-role">${escapeHtml(person.role)}</div>` : ''}
                 </div>
@@ -389,8 +390,8 @@ export function renderMonthView(callbacks: MonthViewCallbacks): HTMLElement {
           <tr class="day-header-row">
             <th class="col-sticky">
               <div style="display:flex;align-items:center;justify-content:space-between">
-                <span style="font-size:12px;font-weight:650;color:var(--text-secondary)">${MONTH_NAMES_DE[month - 1]} ${year}</span>
-                <span style="font-size:11px;color:var(--text-tertiary)">${people.length} ${people.length === 1 ? 'Person' : 'Personen'}</span>
+                <span style="font-size:12px;font-weight:650;color:var(--text-secondary)">${store.isStrictSingleUser() ? 'Mein Plan · ' : ''}${MONTH_NAMES_DE[month - 1]} ${year}</span>
+                ${!store.isStrictSingleUser() ? `<span style="font-size:11px;color:var(--text-tertiary)">${people.length} ${people.length === 1 ? 'Person' : 'Personen'}</span>` : ''}
               </div>
             </th>
             ${dayHeaderCols}

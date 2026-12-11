@@ -10,6 +10,7 @@ import type {
   LeaveRequestType,
   Person,
   SpecialLeaveStatus,
+  Team,
   UserRole,
   UserVisibility,
   VacationAllowance,
@@ -89,7 +90,13 @@ async function requestJson<T>(
 }
 
 export const cloudClient = {
-  getSetupStatus(serverUrl?: string): Promise<{ initialized: boolean; companyName: string }> {
+  getSetupStatus(serverUrl?: string): Promise<{
+    initialized: boolean;
+    companyName: string;
+    privacyNotice?: string;
+    privacyContact?: string;
+    retentionMonths?: number;
+  }> {
     return requestJson('/api/setup/status', { serverUrl, skipAuth: true });
   },
 
@@ -251,7 +258,7 @@ export const cloudClient = {
     });
   },
 
-  // Admin User Management
+  // Admin User, Role & Team Management
   listUsers(): Promise<CloudUser[]> {
     return requestJson('/api/admin/users');
   },
@@ -262,12 +269,13 @@ export const cloudClient = {
     displayName: string;
     jobRole?: string;
     role: UserRole;
-    visibility: UserVisibility;
+    teamId?: number | null;
+    visibility?: UserVisibility;
     canEditSelf?: boolean;
     mustChangePassword?: boolean;
     personId?: number | null;
     defaultVacationDays?: number;
-  }): Promise<{ users: CloudUser[]; people: Person[] }> {
+  }): Promise<{ users: CloudUser[]; people: Person[]; teams: Team[] }> {
     return requestJson('/api/admin/users', {
       method: 'POST',
       body: payload,
@@ -278,12 +286,13 @@ export const cloudClient = {
     id: number,
     payload: {
       role?: UserRole;
+      teamId?: number | null;
       visibility?: UserVisibility;
       canEditSelf?: boolean;
       isActive?: boolean;
       personId?: number | null;
     }
-  ): Promise<{ users: CloudUser[] }> {
+  ): Promise<{ users: CloudUser[]; teams: Team[] }> {
     return requestJson(`/api/admin/users/${id}`, {
       method: 'PUT',
       body: payload,
@@ -301,8 +310,72 @@ export const cloudClient = {
     });
   },
 
-  deleteUser(id: number): Promise<{ users: CloudUser[] }> {
+  deleteUser(id: number): Promise<{ users: CloudUser[]; teams: Team[] }> {
     return requestJson(`/api/admin/users/${id}`, { method: 'DELETE' });
+  },
+
+  gdprEraseUser(
+    id: number,
+    mode: 'delete' | 'anonymize'
+  ): Promise<{ ok: boolean; mode: string; deletedEntries: number; users: CloudUser[]; people: Person[]; teams: Team[] }> {
+    return requestJson(`/api/admin/users/${id}/gdpr-erase`, {
+      method: 'POST',
+      body: { mode },
+    });
+  },
+
+  // Teams CRUD (Admin Only)
+  listAdminTeams(): Promise<Team[]> {
+    return requestJson('/api/admin/teams');
+  },
+
+  createTeam(name: string): Promise<Team[]> {
+    return requestJson('/api/admin/teams', {
+      method: 'POST',
+      body: { name },
+    });
+  },
+
+  updateTeam(id: number, name: string): Promise<Team[]> {
+    return requestJson(`/api/admin/teams/${id}`, {
+      method: 'PUT',
+      body: { name },
+    });
+  },
+
+  deleteTeam(id: number): Promise<Team[]> {
+    return requestJson(`/api/admin/teams/${id}`, { method: 'DELETE' });
+  },
+
+  // DSGVO Self-Service Export (Art. 15 & Art. 20) & Retention Cleanup
+  async exportMyData(format: 'json' | 'csv'): Promise<{ filename: string; content: string; mime: string }> {
+    const baseUrl = normalizeServerUrl(getSavedCloudServerUrl());
+    const tok = getSavedCloudToken();
+    if (!baseUrl || !tok) {
+      throw new CloudApiError('Nicht angemeldet.', 401);
+    }
+    const res = await fetch(`${baseUrl}/api/me/export?format=${format}`, {
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+    if (!res.ok) {
+      throw new CloudApiError(`Datenexport fehlgeschlagen (${res.status})`, res.status);
+    }
+    const content = await res.text();
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      filename: `meine-dienstplan-daten_${today}.${format}`,
+      content,
+      mime: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
+    };
+  },
+
+  runGdprCleanup(
+    retentionMonths: number
+  ): Promise<{ cutoffDate: string; deletedEntries: number; deletedRequests: number }> {
+    return requestJson('/api/admin/gdpr/cleanup', {
+      method: 'POST',
+      body: { retentionMonths },
+    });
   },
 
   // Leave Requests Workflow (v1.4.0)

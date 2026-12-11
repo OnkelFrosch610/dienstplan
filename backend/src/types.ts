@@ -1,8 +1,15 @@
-export type UserRole = 'admin' | 'user';
+export type UserRole = 'admin' | 'teamlead' | 'user';
 export type UserVisibility = 'self_only' | 'team_masked' | 'team_full';
 export type SpecialLeaveStatus = 'pending' | 'approved' | 'rejected';
 export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 export type LeaveRequestType = 'U' | 'SU';
+
+export interface Team {
+  id: number;
+  name: string;
+  memberCount?: number;
+  createdAt: string;
+}
 
 export interface LeaveRequest {
   id: number;
@@ -41,6 +48,8 @@ export interface CloudUser {
   role: UserRole;
   personId: number | null;
   personName: string | null;
+  teamId: number | null;
+  teamName: string | null;
   visibility: UserVisibility;
   canEditSelf: boolean;
   mustChangePassword: boolean;
@@ -53,6 +62,8 @@ export interface Person {
   name: string;
   role: string;
   isSelf: boolean;
+  teamId: number | null;
+  teamName: string | null;
   defaultVacationDays: number;
   sortOrder: number;
   createdAt: string;
@@ -104,6 +115,7 @@ export interface CloudBootstrapPayload {
   companyName: string;
   user: CloudUser;
   settings: Record<string, string>;
+  teams: Team[];
   people: Person[];
   categories: Category[];
   entries: Entry[];

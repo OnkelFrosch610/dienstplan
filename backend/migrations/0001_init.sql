@@ -1,9 +1,16 @@
 -- Dienstplan Cloud (Cloudflare D1 / SQLite) Initial Schema
 
+CREATE TABLE IF NOT EXISTS teams (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS people (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT '',
+  team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
   default_vacation_days REAL NOT NULL DEFAULT 30.0,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -22,9 +29,10 @@ CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+  role TEXT NOT NULL CHECK (role IN ('admin', 'teamlead', 'user')),
   person_id INTEGER UNIQUE REFERENCES people(id) ON DELETE SET NULL,
-  visibility TEXT NOT NULL DEFAULT 'team_masked' CHECK (visibility IN ('self_only', 'team_masked', 'team_full')),
+  team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+  visibility TEXT NOT NULL DEFAULT 'self_only' CHECK (visibility IN ('self_only', 'team_masked', 'team_full')),
   can_edit_self INTEGER NOT NULL DEFAULT 1 CHECK (can_edit_self IN (0, 1)),
   must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),

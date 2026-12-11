@@ -1,9 +1,13 @@
 import { generateSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth';
 import {
+  DEFAULT_PRIVACY_NOTICE,
+  canUserAccessPerson,
   computePrevYearRemaining,
   countActiveAdmins,
-  countPendingLeaveRequests,
+  countPendingLeaveRequestsForUser,
   ensureSchema,
+  exportUserPersonalData,
+  gdprEraseUser,
   getSettings,
   listAllCategories,
   listAllUsers,
@@ -12,23 +16,25 @@ import {
   listEntriesInRange,
   listLeaveRequests,
   listPeopleForUser,
+  listTeams,
+  listTeamsForUser,
   listVacationAllowances,
   mapUserRow,
+  runRetentionCleanup,
   seedDefaultCategoriesIfEmpty,
   setSetting,
   upsertEntriesBatch,
   writeAuditLog,
   type DbUserRow,
 } from './db';
-import {
-  MASKED_ABSENCE_CATEGORY,
-  type BatchEntryInput,
-  type Category,
-  type CloudUser,
-  type LeaveRequestType,
-  type SpecialLeaveStatus,
-  type UserRole,
-  type UserVisibility,
+import type {
+  BatchEntryInput,
+  Category,
+  CloudUser,
+  LeaveRequestType,
+  SpecialLeaveStatus,
+  UserRole,
+  UserVisibility,
 } from './types';
 
 export interface WorkerEnv {
@@ -65,6 +71,15 @@ async function readJsonBody<T>(request: Request): Promise<T> {
   return (await request.json()) as T;
 }
 
+const USER_SELECT_SQL = `
+  SELECT u.id, u.username, u.password_hash, u.role, u.person_id, p.name as person_name,
+         COALESCE(u.team_id, p.team_id) as team_id, t.name as team_name,
+         u.visibility, u.can_edit_self, u.must_change_password, u.is_active, u.created_at
+  FROM users u
+  LEFT JOIN people p ON p.id = u.person_id
+  LEFT JOIN teams t ON t.id = COALESCE(u.team_id, p.team_id)
+`;
+
 async function authenticateRequest(request: Request, db: D1Database): Promise<CloudUser | null> {
   const authHeader = request.headers.get('Authorization') ?? '';
   if (!authHeader.startsWith('Bearer ')) return null;
@@ -75,10 +90,12 @@ async function authenticateRequest(request: Request, db: D1Database): Promise<Cl
   const row = await db
     .prepare(
       `SELECT u.id, u.username, u.password_hash, u.role, u.person_id, p.name as person_name,
+              COALESCE(u.team_id, p.team_id) as team_id, t.name as team_name,
               u.visibility, u.can_edit_self, u.must_change_password, u.is_active, u.created_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN people p ON p.id = u.person_id
+       LEFT JOIN teams t ON t.id = COALESCE(u.team_id, p.team_id)
        WHERE s.token_hash = ? AND s.expires_at > datetime('now') AND u.is_active = 1`
     )
     .bind(tokenHash)
@@ -145,6 +162,107 @@ function requireAdmin(user: CloudUser): Response | null {
   return null;
 }
 
+function normalizeRole(raw: unknown): UserRole {
+  if (raw === 'admin' || raw === 'teamlead' || raw === 'user') return raw;
+  return 'user';
+}
+
+function defaultVisibilityForRole(role: UserRole): UserVisibility {
+  return role === 'admin' || role === 'teamlead' ? 'team_full' : 'self_only';
+}
+
+function csvEscape(val: unknown): string {
+  const s = String(val ?? '');
+  if (s.includes(';') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function buildGdprCsv(data: Awaited<ReturnType<typeof exportUserPersonalData>>): string {
+  const lines: string[] = [];
+  lines.push('# DSGVO Datenauskunft (Art. 15 / Art. 20 DSGVO)');
+  lines.push(`# Exportiert am;${csvEscape(data.exportedAt)}`);
+  lines.push(`# Benutzername;${csvEscape(data.account.username)}`);
+  lines.push(`# Rolle;${csvEscape(data.account.role)}`);
+  lines.push(`# Team;${csvEscape(data.account.teamName ?? '-')}`);
+  lines.push(`# Name;${csvEscape(data.profile?.name ?? '-')}`);
+  lines.push(`# Position;${csvEscape(data.profile?.jobRole ?? '-')}`);
+  lines.push('');
+  lines.push('Datum;Kategorie;Kuerzel;Tagesanteil;Notiz;Aktualisiert');
+  for (const e of data.entries) {
+    lines.push(
+      [
+        csvEscape(e.date),
+        csvEscape(e.categoryName ?? ''),
+        csvEscape(e.categoryCode ?? ''),
+        csvEscape(String(e.dayFraction).replace('.', ',')),
+        csvEscape(e.note),
+        csvEscape(e.updatedAt),
+      ].join(';')
+    );
+  }
+  lines.push('');
+  lines.push('# Urlaubskonten');
+  lines.push('Jahr;Jahresanspruch;Vorjahr;Sonderurlaub_Status;Sonderurlaub_Notiz');
+  for (const a of data.vacationAllowances) {
+    lines.push(
+      [
+        a.year,
+        String(a.annualDays).replace('.', ','),
+        String(a.carryoverDays).replace('.', ','),
+        csvEscape(a.specialLeaveStatus),
+        csvEscape(a.specialLeaveNote),
+      ].join(';')
+    );
+  }
+  lines.push('');
+  lines.push('# Urlaubsantraege');
+  lines.push('ID;Von;Bis;Tage;Art;HalberTag;Status;Notiz;Antwort;Erstellt');
+  for (const r of data.leaveRequests) {
+    lines.push(
+      [
+        r.id,
+        csvEscape(r.startDate),
+        csvEscape(r.endDate),
+        String(r.dayCount).replace('.', ','),
+        csvEscape(r.requestType),
+        r.halfDay ? 'Ja' : 'Nein',
+        csvEscape(r.status),
+        csvEscape(r.employeeNote),
+        csvEscape(r.adminNote),
+        csvEscape(r.createdAt),
+      ].join(';')
+    );
+  }
+  // UTF-8 BOM for clean Excel import on Windows & macOS
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+async function maybeRunDailyRetentionCleanup(
+  db: D1Database,
+  settings: Record<string, string>
+): Promise<void> {
+  const months = Number(settings.retention_months ?? '0');
+  if (!Number.isFinite(months) || months <= 0) return;
+  const today = new Date().toISOString().slice(0, 10);
+  if (settings.last_retention_cleanup_date === today) return;
+
+  await setSetting(db, 'last_retention_cleanup_date', today);
+  const res = await runRetentionCleanup(db, months);
+  if (res.deletedEntries > 0 || res.deletedRequests > 0) {
+    await writeAuditLog(
+      db,
+      { id: null, username: 'system' },
+      'gdpr.retention_cleanup',
+      `Automatische Aufbewahrungs-Bereinigung (>${months} Monate, vor ${formatDateDeShort(res.cutoffDate)}): ${res.deletedEntries} Einträge, ${res.deletedRequests} Anträge gelöscht`,
+      null,
+      null,
+      res
+    );
+  }
+}
+
 export interface MinimalExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
@@ -165,17 +283,15 @@ async function handleApi(
   }
 
   if (method === 'GET' && path === '/api/setup/status') {
-    let cntRow: { cnt: number } | null = null;
-    try {
-      cntRow = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
-    } catch {
-      await ensureSchema(db);
-      cntRow = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
-    }
+    await ensureSchema(db);
+    const cntRow = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
     const settings = await getSettings(db);
     return json({
       initialized: Number(cntRow?.cnt ?? 0) > 0,
       companyName: settings.company_name ?? 'Betrieblicher Dienstplan',
+      privacyNotice: settings.privacy_notice || DEFAULT_PRIVACY_NOTICE,
+      privacyContact: settings.privacy_contact || '',
+      retentionMonths: Number(settings.retention_months ?? '36'),
     });
   }
 
@@ -205,34 +321,50 @@ async function handleApi(
     await seedDefaultCategoriesIfEmpty(db);
     await setSetting(db, 'company_name', companyName);
     await setSetting(db, 'federal_state', federalState);
+    await setSetting(db, 'retention_months', '36');
+    await setSetting(db, 'privacy_notice', DEFAULT_PRIVACY_NOTICE);
+
+    // Create default initial team
+    const teamRes = await db
+      .prepare("INSERT OR IGNORE INTO teams (name) VALUES ('Allgemein')")
+      .run();
+    const defaultTeam = await db
+      .prepare("SELECT id FROM teams WHERE name = 'Allgemein'")
+      .first<{ id: number }>();
+    const teamId = defaultTeam ? Number(defaultTeam.id) : Number(teamRes.meta.last_row_id) || null;
 
     const personRes = await db
       .prepare(
-        'INSERT INTO people (name, role, default_vacation_days, sort_order) VALUES (?, ?, 30.0, 0)'
+        'INSERT INTO people (name, role, team_id, default_vacation_days, sort_order) VALUES (?, ?, ?, 30.0, 0)'
       )
-      .bind(displayName, 'Admin')
+      .bind(displayName, 'Administrator', teamId)
       .run();
     const personId = Number(personRes.meta.last_row_id);
 
     const passwordHash = await hashPassword(password);
     const userRes = await db
       .prepare(
-        `INSERT INTO users (username, password_hash, role, person_id, visibility, can_edit_self, must_change_password, is_active)
-         VALUES (?, ?, 'admin', ?, 'team_full', 1, 0, 1)`
+        `INSERT INTO users (username, password_hash, role, person_id, team_id, visibility, can_edit_self, must_change_password, is_active)
+         VALUES (?, ?, 'admin', ?, ?, 'team_full', 1, 0, 1)`
       )
-      .bind(username, passwordHash, personId)
+      .bind(username, passwordHash, personId, teamId)
       .run();
     const userId = Number(userRes.meta.last_row_id);
 
     const token = await createSessionForUser(db, userId);
     const userRow = await db
-      .prepare(
-        `SELECT u.id, u.username, u.password_hash, u.role, u.person_id, p.name as person_name,
-                u.visibility, u.can_edit_self, u.must_change_password, u.is_active, u.created_at
-         FROM users u LEFT JOIN people p ON p.id = u.person_id WHERE u.id = ?`
-      )
+      .prepare(`${USER_SELECT_SQL} WHERE u.id = ?`)
       .bind(userId)
       .first<DbUserRow>();
+
+    await writeAuditLog(
+      db,
+      { id: userId, username },
+      'company.init',
+      `Betrieb „${companyName}“ eingerichtet (Admin: @${username})`,
+      personId,
+      displayName
+    );
 
     console.log(JSON.stringify({ message: 'company initialized', companyName, adminUser: username }));
     return json({ token, user: mapUserRow(userRow!), companyName }, 201);
@@ -249,13 +381,7 @@ async function handleApi(
     }
 
     const row = await db
-      .prepare(
-        `SELECT u.id, u.username, u.password_hash, u.role, u.person_id, p.name as person_name,
-                u.visibility, u.can_edit_self, u.must_change_password, u.is_active, u.created_at
-         FROM users u
-         LEFT JOIN people p ON p.id = u.person_id
-         WHERE LOWER(u.username) = ?`
-      )
+      .prepare(`${USER_SELECT_SQL} WHERE LOWER(u.username) = ?`)
       .bind(username)
       .first<DbUserRow>();
 
@@ -269,11 +395,14 @@ async function handleApi(
     }
 
     const token = await createSessionForUser(db, Number(row.id));
-    // Clean up expired sessions asynchronously
-    ctx.waitUntil(
-      db.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')").run()
-    );
     const settings = await getSettings(db);
+    ctx.waitUntil(
+      Promise.all([
+        db.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')").run(),
+        maybeRunDailyRetentionCleanup(db, settings),
+      ])
+    );
+
     return json({
       token,
       user: mapUserRow(row),
@@ -282,6 +411,7 @@ async function handleApi(
   }
 
   // ---------- Authenticated Routes Below ----------
+  await ensureSchema(db);
   const user = await authenticateRequest(request, db);
   if (!user) {
     return errJson('Nicht angemeldet oder Sitzung abgelaufen. Bitte erneut anmelden.', 401);
@@ -319,33 +449,64 @@ async function handleApi(
       .prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
       .bind(newHash, user.id)
       .run();
+    await writeAuditLog(db, user, 'auth.change_password', `Eigenes Passwort geändert`, user.personId);
     return json({ ok: true });
   }
 
-  // ---------- Bootstrap & Year Data ----------
+  // ---------- DSGVO Self-Service Data Export (Art. 15 & Art. 20 DSGVO) ----------
+  if (method === 'GET' && path === '/api/me/export') {
+    const format = (url.searchParams.get('format') ?? 'json').toLowerCase();
+    const data = await exportUserPersonalData(db, user);
+    await writeAuditLog(
+      db,
+      user,
+      'gdpr.export',
+      `DSGVO-Datenauskunft (${format.toUpperCase()}) heruntergeladen`,
+      user.personId
+    );
+    if (format === 'csv') {
+      const csv = buildGdprCsv(data);
+      return new Response(csv, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="meine-dienstplan-daten_${user.username}.csv"`,
+          ...CORS_HEADERS,
+        },
+      });
+    }
+    return json(data);
+  }
+
+  // ---------- Bootstrap & Year Data (Strictly RBAC-Filtered on Server!) ----------
   if (method === 'GET' && path === '/api/bootstrap') {
-    await ensureSchema(db);
     const year = parseYear(url.searchParams.get('year'));
     await seedDefaultCategoriesIfEmpty(db);
-    const [settings, people, allCats] = await Promise.all([
+    const [settings, teams, people, categories] = await Promise.all([
       getSettings(db),
+      listTeamsForUser(db, user),
       listPeopleForUser(db, user),
       listAllCategories(db),
     ]);
-    const [{ entries, includeMaskedCategory }, allowances, prevYearRemaining, pendingLeaveRequestsCount] =
-      await Promise.all([
-        listEntriesForYear(db, year, user, allCats),
-        listVacationAllowances(db, year, user),
-        computePrevYearRemaining(db, year, user, allCats),
-        user.role === 'admin' ? countPendingLeaveRequests(db) : Promise.resolve(0),
-      ]);
 
-    const categories = includeMaskedCategory ? [...allCats, MASKED_ABSENCE_CATEGORY] : allCats;
+    ctx.waitUntil(maybeRunDailyRetentionCleanup(db, settings));
+
+    const [entries, allowances, prevYearRemaining, pendingLeaveRequestsCount] = await Promise.all([
+      listEntriesForYear(db, year, user),
+      listVacationAllowances(db, year, user),
+      computePrevYearRemaining(db, year, user, categories),
+      countPendingLeaveRequestsForUser(db, user),
+    ]);
 
     return json({
       companyName: settings.company_name ?? 'Betrieblicher Dienstplan',
       user,
-      settings,
+      settings: {
+        ...settings,
+        privacy_notice: settings.privacy_notice || DEFAULT_PRIVACY_NOTICE,
+        retention_months: settings.retention_months ?? '36',
+      },
+      teams,
       people,
       categories,
       entries,
@@ -357,19 +518,18 @@ async function handleApi(
 
   if (method === 'GET' && path === '/api/year-data') {
     const year = parseYear(url.searchParams.get('year'));
-    const allCats = await listAllCategories(db);
-    const [{ entries }, allowances, prevYearRemaining] = await Promise.all([
-      listEntriesForYear(db, year, user, allCats),
+    const categories = await listAllCategories(db);
+    const [entries, allowances, prevYearRemaining] = await Promise.all([
+      listEntriesForYear(db, year, user),
       listVacationAllowances(db, year, user),
-      computePrevYearRemaining(db, year, user, allCats),
+      computePrevYearRemaining(db, year, user, categories),
     ]);
     return json({ entries, allowances, prevYearRemaining });
   }
 
   if (method === 'GET' && path === '/api/entries') {
     const year = parseYear(url.searchParams.get('year'));
-    const allCats = await listAllCategories(db);
-    const { entries } = await listEntriesForYear(db, year, user, allCats);
+    const entries = await listEntriesForYear(db, year, user);
     return json(entries);
   }
 
@@ -379,8 +539,7 @@ async function handleApi(
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
       return errJson('Ungültiger Datumsbereich.', 400);
     }
-    const allCats = await listAllCategories(db);
-    const { entries } = await listEntriesInRange(db, startDate, endDate, user, allCats);
+    const entries = await listEntriesInRange(db, startDate, endDate, user);
     return json(entries);
   }
 
@@ -407,16 +566,19 @@ async function handleApi(
       const cat =
         first.categoryId !== null ? allCats.find((c) => c.id === first.categoryId) : undefined;
       const fracHint = first.dayFraction === 0.5 ? ' (½ Tag)' : '';
+      // Art. 9 DSGVO: Never write sensitive health categories (e.g. Krank) or medical notes into audit logs!
       const summary = cat
-        ? `${items.length} ${items.length === 1 ? 'Tag' : 'Tage'} ${cat.name} (${cat.shortCode})${fracHint} eingetragen (${rangeStr})`
+        ? cat.isSensitive
+          ? `${items.length} ${items.length === 1 ? 'Tag' : 'Tage'} Abwesenheitseintrag${fracHint} aktualisiert (${rangeStr})`
+          : `${items.length} ${items.length === 1 ? 'Tag' : 'Tage'} ${cat.name} (${cat.shortCode})${fracHint} eingetragen (${rangeStr})`
         : `${items.length} ${items.length === 1 ? 'Tag' : 'Tage'} geleert (${rangeStr})`;
       await writeAuditLog(db, user, 'entries.batch', summary, first.personId, null, {
         count: items.length,
         range: rangeStr,
-        categoryCode: cat?.shortCode ?? null,
+        sensitive: Boolean(cat?.isSensitive),
       });
     }
-    const { entries } = await listEntriesForYear(db, parseYear(String(body.year)), user, allCats);
+    const entries = await listEntriesForYear(db, parseYear(String(body.year)), user);
     return json(entries);
   }
 
@@ -434,11 +596,10 @@ async function handleApi(
     const targetPersonId = Number(body.personId);
     const year = parseYear(String(body.year));
 
-    if (user.role !== 'admin') {
+    if (user.role === 'user') {
       if (!user.canEditSelf || user.personId !== targetPersonId) {
         return errJson('Du darfst nur dein eigenes Urlaubskonto bearbeiten.', 403);
       }
-      // Normal users cannot self-approve Sonderurlaub: preserve existing status if not admin
       const existing = await db
         .prepare('SELECT special_leave_status FROM vacation_allowances WHERE person_id = ? AND year = ?')
         .bind(targetPersonId, year)
@@ -447,6 +608,11 @@ async function handleApi(
         existing?.special_leave_status === 'approved' || existing?.special_leave_status === 'rejected'
           ? (existing.special_leave_status as SpecialLeaveStatus)
           : 'pending';
+    } else if (user.role === 'teamlead') {
+      const allowed = await canUserAccessPerson(db, user, targetPersonId);
+      if (!allowed) {
+        return errJson('Du darfst nur Urlaubskonten deines eigenen Teams bearbeiten.', 403);
+      }
     }
 
     const status: SpecialLeaveStatus =
@@ -503,12 +669,15 @@ async function handleApi(
     }>(request);
 
     const targetPersonId =
-      user.role === 'admin' && body.personId ? Number(body.personId) : user.personId;
+      (user.role === 'admin' || user.role === 'teamlead') && body.personId
+        ? Number(body.personId)
+        : user.personId;
     if (!targetPersonId) {
       return errJson('Deinem Konto ist noch keine Person im Dienstplan zugeordnet.', 400);
     }
-    if (user.role !== 'admin' && targetPersonId !== user.personId) {
-      return errJson('Du kannst nur für dich selbst Urlaub beantragen.', 403);
+    const allowed = await canUserAccessPerson(db, user, targetPersonId);
+    if (!allowed) {
+      return errJson('Keine Berechtigung für diese Person.', 403);
     }
 
     const uniqueDates = Array.from(
@@ -546,7 +715,6 @@ async function handleApi(
       )
       .run();
 
-    // Mark requested dates tentatively in the roster (GU for Urlaub, SU for Sonderurlaub)
     const allCats = await listAllCategories(db);
     const pendingCat =
       requestType === 'SU'
@@ -561,11 +729,10 @@ async function handleApi(
         dayFraction: halfDay ? 0.5 : 1,
         ...(employeeNote ? { note: `Antrag: ${employeeNote}` } : {}),
       }));
-      // Use acting admin-level write only for the user's own personId (already verified above)
       await upsertEntriesBatch(
         db,
         batchItems,
-        user.role === 'admin' ? user : { ...user, canEditSelf: true }
+        user.role === 'user' ? { ...user, canEditSelf: true } : user
       );
     }
 
@@ -589,8 +756,9 @@ async function handleApi(
 
   const leaveDecideMatch = path.match(/^\/api\/leave-requests\/(\d+)\/decide$/);
   if (leaveDecideMatch && method === 'POST') {
-    const denied = requireAdmin(user);
-    if (denied) return denied;
+    if (user.role !== 'admin' && user.role !== 'teamlead') {
+      return errJson('Nur Administratoren und Teamleitungen dürfen Anträge entscheiden.', 403);
+    }
     const reqId = Number(leaveDecideMatch[1]);
     const body = await readJsonBody<{ decision: 'approved' | 'rejected'; adminNote?: string }>(
       request
@@ -617,6 +785,13 @@ async function handleApi(
       }>();
 
     if (!row) return errJson('Antrag nicht gefunden.', 404);
+    const personId = Number(row.person_id);
+    if (user.role === 'teamlead') {
+      const allowed = await canUserAccessPerson(db, user, personId);
+      if (!allowed) {
+        return errJson('Du darfst nur Anträge deines eigenen Teams entscheiden.', 403);
+      }
+    }
     if (row.status !== 'pending') {
       return errJson('Dieser Antrag wurde bereits bearbeitet.', 409);
     }
@@ -640,7 +815,6 @@ async function handleApi(
       .run();
 
     const allCats = await listAllCategories(db);
-    const personId = Number(row.person_id);
     const halfDay = Number(row.half_day) === 1;
 
     if (body.decision === 'approved') {
@@ -672,7 +846,6 @@ async function handleApi(
           .run();
       }
     } else {
-      // Rejected: remove tentative GU/SU entries on those dates if still tentative
       const tentativeIds = new Set(
         allCats
           .filter((c) => {
@@ -706,7 +879,7 @@ async function handleApi(
       db,
       user,
       body.decision === 'approved' ? 'leave_request.approve' : 'leave_request.reject',
-      `Antrag #${reqId} (${rangeLabel}) ${body.decision === 'approved' ? 'genehmigt' : 'abgelehnt'}${adminNote ? ` – „${adminNote}“` : ''}`,
+      `Antrag #${reqId} (${rangeLabel}) ${body.decision === 'approved' ? 'genehmigt' : 'abgelehnt'}`,
       personId,
       null,
       { requestId: reqId, decision: body.decision }
@@ -736,8 +909,10 @@ async function handleApi(
       }>();
 
     if (!row) return errJson('Antrag nicht gefunden.', 404);
-    if (user.role !== 'admin' && Number(row.person_id) !== user.personId) {
-      return errJson('Du darfst nur deine eigenen Anträge zurückziehen.', 403);
+    const personId = Number(row.person_id);
+    const allowed = await canUserAccessPerson(db, user, personId);
+    if (!allowed) {
+      return errJson('Du darfst diesen Antrag nicht zurückziehen.', 403);
     }
     if (row.status !== 'pending') {
       return errJson('Nur offene Anträge können zurückgezogen werden.', 409);
@@ -765,7 +940,6 @@ async function handleApi(
         })
         .map((c) => c.id)
     );
-    const personId = Number(row.person_id);
     const clearItems: BatchEntryInput[] = [];
     for (const d of dates) {
       const ex = await db
@@ -780,7 +954,7 @@ async function handleApi(
       await upsertEntriesBatch(
         db,
         clearItems,
-        user.role === 'admin' ? user : { ...user, canEditSelf: true }
+        user.role === 'user' ? { ...user, canEditSelf: true } : user
       );
     }
 
@@ -796,7 +970,61 @@ async function handleApi(
     return json({ ok: true, requests });
   }
 
-  // ---------- Admin Audit Log ----------
+  // ---------- Teams (Read for own team / CRUD Admin-Only) ----------
+  if (path === '/api/teams' && method === 'GET') {
+    return json(await listTeamsForUser(db, user));
+  }
+
+  if (path === '/api/admin/teams' && method === 'GET') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
+    return json(await listTeams(db));
+  }
+
+  if (path === '/api/admin/teams' && method === 'POST') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
+    const body = await readJsonBody<{ name: string }>(request);
+    const name = (body.name ?? '').trim().slice(0, 60);
+    if (!name) return errJson('Bitte gib einen Teamnamen ein.');
+    const existing = await db
+      .prepare('SELECT id FROM teams WHERE LOWER(name) = LOWER(?)')
+      .bind(name)
+      .first();
+    if (existing) return errJson(`Team „${name}“ existiert bereits.`, 409);
+
+    await db.prepare('INSERT INTO teams (name) VALUES (?)').bind(name).run();
+    await writeAuditLog(db, user, 'team.create', `Team „${name}“ angelegt`);
+    return json(await listTeams(db), 201);
+  }
+
+  const teamIdMatch = path.match(/^\/api\/admin\/teams\/(\d+)$/);
+  if (teamIdMatch && method === 'PUT') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
+    const id = Number(teamIdMatch[1]);
+    const body = await readJsonBody<{ name: string }>(request);
+    const name = (body.name ?? '').trim().slice(0, 60);
+    if (!name) return errJson('Teamname darf nicht leer sein.');
+    await db.prepare('UPDATE teams SET name = ? WHERE id = ?').bind(name, id).run();
+    await writeAuditLog(db, user, 'team.update', `Team #${id} in „${name}“ umbenannt`);
+    return json(await listTeams(db));
+  }
+
+  if (teamIdMatch && method === 'DELETE') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
+    const id = Number(teamIdMatch[1]);
+    await db.batch([
+      db.prepare('UPDATE users SET team_id = NULL WHERE team_id = ?').bind(id),
+      db.prepare('UPDATE people SET team_id = NULL WHERE team_id = ?').bind(id),
+      db.prepare('DELETE FROM teams WHERE id = ?').bind(id),
+    ]);
+    await writeAuditLog(db, user, 'team.delete', `Team #${id} gelöscht`);
+    return json(await listTeams(db));
+  }
+
+  // ---------- Admin Audit Log (Admin Only) ----------
   if (path === '/api/admin/audit-logs' && method === 'GET') {
     const denied = requireAdmin(user);
     if (denied) return denied;
@@ -811,16 +1039,39 @@ async function handleApi(
     return json(logs);
   }
 
+  // ---------- Admin DSGVO Retention Cleanup ----------
+  if (path === '/api/admin/gdpr/cleanup' && method === 'POST') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
+    const body = await readJsonBody<{ retentionMonths?: number }>(request);
+    const settings = await getSettings(db);
+    const months = Number(body.retentionMonths ?? settings.retention_months ?? '36');
+    if (!Number.isFinite(months) || months < 1 || months > 120) {
+      return errJson('Aufbewahrungsfrist muss zwischen 1 und 120 Monaten liegen.', 400);
+    }
+    const res = await runRetentionCleanup(db, months);
+    await writeAuditLog(
+      db,
+      user,
+      'gdpr.retention_cleanup',
+      `DSGVO-Aufbewahrungsbereinigung (>${months} Monate, vor ${formatDateDeShort(res.cutoffDate)}): ${res.deletedEntries} Einträge, ${res.deletedRequests} Anträge gelöscht`,
+      null,
+      null,
+      res
+    );
+    return json(res);
+  }
+
   // ---------- Settings (Admin only for shared company settings) ----------
   if (method === 'PUT' && path === '/api/settings') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
     const body = await readJsonBody<{ key: string; value: string }>(request);
-    // Allow non-admin to ignore personal UI preference writes gracefully
-    if (user.role !== 'admin') {
-      return json(await getSettings(db));
-    }
     const key = (body.key ?? '').trim();
     if (!key) return errJson('Ungültiger Einstellungsschlüssel.');
-    return json(await setSetting(db, key, String(body.value ?? '')));
+    const updated = await setSetting(db, key, String(body.value ?? ''));
+    await writeAuditLog(db, user, 'settings.update', `Einstellung „${key}“ aktualisiert`);
+    return json(updated);
   }
 
   // ---------- People CRUD (Admin Only) ----------
@@ -830,6 +1081,7 @@ async function handleApi(
     const body = await readJsonBody<{
       name: string;
       role?: string;
+      teamId?: number | null;
       defaultVacationDays?: number;
     }>(request);
     const name = (body.name ?? '').trim();
@@ -837,17 +1089,20 @@ async function handleApi(
     const maxOrder = await db
       .prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM people')
       .first<{ m: number }>();
-    await db
+    const teamId = body.teamId ? Number(body.teamId) : null;
+    const res = await db
       .prepare(
-        'INSERT INTO people (name, role, default_vacation_days, sort_order) VALUES (?, ?, ?, ?)'
+        'INSERT INTO people (name, role, team_id, default_vacation_days, sort_order) VALUES (?, ?, ?, ?, ?)'
       )
       .bind(
         name,
         (body.role ?? '').trim(),
+        teamId,
         Number(body.defaultVacationDays ?? 30),
         Number(maxOrder?.m ?? -1) + 1
       )
       .run();
+    await writeAuditLog(db, user, 'person.create', `Person „${name}“ angelegt`, Number(res.meta.last_row_id), name);
     return json(await listPeopleForUser(db, user), 201);
   }
 
@@ -859,14 +1114,26 @@ async function handleApi(
     const body = await readJsonBody<{
       name: string;
       role?: string;
+      teamId?: number | null;
       defaultVacationDays?: number;
     }>(request);
     const name = (body.name ?? '').trim();
     if (!name) return errJson('Name darf nicht leer sein.');
-    await db
-      .prepare('UPDATE people SET name = ?, role = ?, default_vacation_days = ? WHERE id = ?')
-      .bind(name, (body.role ?? '').trim(), Number(body.defaultVacationDays ?? 30), id)
-      .run();
+    if (body.teamId !== undefined) {
+      const nextTeamId = body.teamId ? Number(body.teamId) : null;
+      await db.batch([
+        db
+          .prepare('UPDATE people SET name = ?, role = ?, team_id = ?, default_vacation_days = ? WHERE id = ?')
+          .bind(name, (body.role ?? '').trim(), nextTeamId, Number(body.defaultVacationDays ?? 30), id),
+        db.prepare('UPDATE users SET team_id = ? WHERE person_id = ?').bind(nextTeamId, id),
+      ]);
+    } else {
+      await db
+        .prepare('UPDATE people SET name = ?, role = ?, default_vacation_days = ? WHERE id = ?')
+        .bind(name, (body.role ?? '').trim(), Number(body.defaultVacationDays ?? 30), id)
+        .run();
+    }
+    await writeAuditLog(db, user, 'person.update', `Person „${name}“ bearbeitet`, id, name);
     return json(await listPeopleForUser(db, user));
   }
 
@@ -875,6 +1142,7 @@ async function handleApi(
     if (denied) return denied;
     const id = Number(personIdMatch[1]);
     await db.prepare('DELETE FROM people WHERE id = ?').bind(id).run();
+    await writeAuditLog(db, user, 'person.delete', `Person #${id} gelöscht`);
     return json(await listPeopleForUser(db, user));
   }
 
@@ -972,7 +1240,7 @@ async function handleApi(
     return json(await listAllCategories(db));
   }
 
-  // ---------- Admin User & Permissions Management ----------
+  // ---------- Admin User, Role & Team Management ----------
   if (path === '/api/admin/users' && method === 'GET') {
     const denied = requireAdmin(user);
     if (denied) return denied;
@@ -988,7 +1256,8 @@ async function handleApi(
       displayName: string;
       jobRole?: string;
       role: UserRole;
-      visibility: UserVisibility;
+      teamId?: number | null;
+      visibility?: UserVisibility;
       canEditSelf?: boolean;
       mustChangePassword?: boolean;
       personId?: number | null;
@@ -997,13 +1266,9 @@ async function handleApi(
 
     const username = validateUsername(body.username ?? '');
     const password = validatePassword(body.password ?? '');
-    const role: UserRole = body.role === 'admin' ? 'admin' : 'user';
-    const visibility: UserVisibility =
-      body.visibility === 'self_only' ||
-      body.visibility === 'team_masked' ||
-      body.visibility === 'team_full'
-        ? body.visibility
-        : 'team_masked';
+    const role = normalizeRole(body.role);
+    const teamId = body.teamId ? Number(body.teamId) : null;
+    const visibility = defaultVisibilityForRole(role);
 
     const existingUser = await db
       .prepare('SELECT id FROM users WHERE LOWER(username) = ?')
@@ -1021,49 +1286,60 @@ async function handleApi(
         .first<{ m: number }>();
       const personRes = await db
         .prepare(
-          'INSERT INTO people (name, role, default_vacation_days, sort_order) VALUES (?, ?, ?, ?)'
+          'INSERT INTO people (name, role, team_id, default_vacation_days, sort_order) VALUES (?, ?, ?, ?, ?)'
         )
         .bind(
           displayName,
           (body.jobRole ?? '').trim(),
+          teamId,
           Number(body.defaultVacationDays ?? 30),
           Number(maxOrder?.m ?? -1) + 1
         )
         .run();
       linkedPersonId = Number(personRes.meta.last_row_id);
+    } else if (teamId !== null) {
+      await db
+        .prepare('UPDATE people SET team_id = ? WHERE id = ?')
+        .bind(teamId, linkedPersonId)
+        .run();
     }
 
     const passwordHash = await hashPassword(password);
-      await db
-        .prepare(
-          'INSERT INTO users (username, password_hash, role, person_id, visibility, can_edit_self, must_change_password, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)'
-        )
-        .bind(
-          username,
-          passwordHash,
-          role,
-          linkedPersonId,
-          visibility,
-          body.canEditSelf !== false ? 1 : 0,
-          body.mustChangePassword !== false ? 1 : 0
-        )
-        .run();
+    await db
+      .prepare(
+        `INSERT INTO users (username, password_hash, role, person_id, team_id, visibility, can_edit_self, must_change_password, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`
+      )
+      .bind(
+        username,
+        passwordHash,
+        role,
+        linkedPersonId,
+        teamId,
+        visibility,
+        body.canEditSelf !== false ? 1 : 0,
+        body.mustChangePassword !== false ? 1 : 0
+      )
+      .run();
 
-      await writeAuditLog(
-        db,
-        user,
-        'user.create',
-        `Benutzerkonto @${username} (${role === 'admin' ? 'Admin' : 'Mitarbeiter'}) angelegt`,
-        linkedPersonId
-      );
+    const roleLabel =
+      role === 'admin' ? 'Administrator' : role === 'teamlead' ? 'Teamleitung' : 'Mitarbeiter';
+    await writeAuditLog(
+      db,
+      user,
+      'user.create',
+      `Benutzerkonto @${username} (${roleLabel}${teamId ? `, Team #${teamId}` : ''}) angelegt`,
+      linkedPersonId
+    );
 
-      return json(
-        {
-          users: await listAllUsers(db),
-          people: await listPeopleForUser(db, user),
-        },
-        201
-      );
+    return json(
+      {
+        users: await listAllUsers(db),
+        people: await listPeopleForUser(db, user),
+        teams: await listTeams(db),
+      },
+      201
+    );
   }
 
   const adminUserMatch = path.match(/^\/api\/admin\/users\/(\d+)$/);
@@ -1073,6 +1349,7 @@ async function handleApi(
     const targetId = Number(adminUserMatch[1]);
     const body = await readJsonBody<{
       role?: UserRole;
+      teamId?: number | null;
       visibility?: UserVisibility;
       canEditSelf?: boolean;
       isActive?: boolean;
@@ -1080,31 +1357,36 @@ async function handleApi(
     }>(request);
 
     const existing = await db
-      .prepare('SELECT id, role, is_active, visibility, can_edit_self, person_id FROM users WHERE id = ?')
+      .prepare('SELECT id, username, role, is_active, visibility, can_edit_self, person_id, team_id FROM users WHERE id = ?')
       .bind(targetId)
       .first<{
         id: number;
+        username: string;
         role: UserRole;
         is_active: number;
         visibility: UserVisibility;
         can_edit_self: number;
         person_id: number | null;
+        team_id: number | null;
       }>();
     if (!existing) return errJson('Benutzer nicht gefunden.', 404);
 
-    const nextRole: UserRole = body.role === 'admin' || body.role === 'user' ? body.role : existing.role;
+    const nextRole: UserRole =
+      body.role === 'admin' || body.role === 'teamlead' || body.role === 'user'
+        ? body.role
+        : existing.role;
     const nextActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
-    const nextVisibility: UserVisibility =
-      body.visibility === 'self_only' ||
-      body.visibility === 'team_masked' ||
-      body.visibility === 'team_full'
-        ? body.visibility
-        : existing.visibility;
+    const nextVisibility = defaultVisibilityForRole(nextRole);
     const nextCanEdit =
       body.canEditSelf !== undefined ? (body.canEditSelf ? 1 : 0) : existing.can_edit_self;
     const nextPersonId = body.personId !== undefined ? body.personId : existing.person_id;
+    const nextTeamId =
+      body.teamId !== undefined
+        ? body.teamId === null
+          ? null
+          : Number(body.teamId)
+        : existing.team_id;
 
-    // Protect last active admin from accidental demotion or deactivation
     if (existing.role === 'admin' && (nextRole !== 'admin' || nextActive === 0)) {
       const otherAdmins = await countActiveAdmins(db, targetId);
       if (otherAdmins === 0) {
@@ -1112,26 +1394,35 @@ async function handleApi(
       }
     }
 
-    await db
-      .prepare(
-        'UPDATE users SET role = ?, visibility = ?, can_edit_self = ?, is_active = ?, person_id = ? WHERE id = ?'
-      )
-      .bind(nextRole, nextVisibility, nextCanEdit, nextActive, nextPersonId, targetId)
-      .run();
+    const stmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          'UPDATE users SET role = ?, team_id = ?, visibility = ?, can_edit_self = ?, is_active = ?, person_id = ? WHERE id = ?'
+        )
+        .bind(nextRole, nextTeamId, nextVisibility, nextCanEdit, nextActive, nextPersonId, targetId),
+    ];
+
+    if (nextPersonId !== null) {
+      stmts.push(
+        db.prepare('UPDATE people SET team_id = ? WHERE id = ?').bind(nextTeamId, nextPersonId)
+      );
+    }
 
     if (nextActive === 0) {
-      await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetId).run();
+      stmts.push(db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetId));
     }
+
+    await db.batch(stmts);
 
     await writeAuditLog(
       db,
       user,
       'user.update',
-      `Benutzer #${targetId} aktualisiert (Rolle: ${nextRole}, Sichtbarkeit: ${nextVisibility}, Aktiv: ${nextActive === 1 ? 'Ja' : 'Nein'})`,
+      `Benutzer @${existing.username} aktualisiert (Rolle: ${nextRole}, Team: ${nextTeamId ?? 'Keins'}, Aktiv: ${nextActive === 1 ? 'Ja' : 'Nein'})`,
       nextPersonId
     );
 
-    return json({ users: await listAllUsers(db) });
+    return json({ users: await listAllUsers(db), teams: await listTeams(db) });
   }
 
   if (adminUserMatch && method === 'DELETE') {
@@ -1141,6 +1432,34 @@ async function handleApi(
     if (targetId === user.id) {
       return errJson('Du kannst dein eigenes Admin-Konto nicht löschen.', 400);
     }
+    const existing = await db
+      .prepare('SELECT role, username FROM users WHERE id = ?')
+      .bind(targetId)
+      .first<{ role: UserRole; username: string }>();
+    if (!existing) return errJson('Benutzer nicht gefunden.', 404);
+    if (existing.role === 'admin') {
+      const otherAdmins = await countActiveAdmins(db, targetId);
+      if (otherAdmins === 0) {
+        return errJson('Der letzte aktive Administrator kann nicht gelöscht werden.', 400);
+      }
+    }
+    await db.prepare('DELETE FROM users WHERE id = ?').bind(targetId).run();
+    await writeAuditLog(db, user, 'user.delete', `Benutzerkonto @${existing.username} gelöscht`);
+    return json({ users: await listAllUsers(db), teams: await listTeams(db) });
+  }
+
+  // ---------- Admin DSGVO Erase / Anonymize Departed User (Art. 17 DSGVO) ----------
+  const gdprEraseMatch = path.match(/^\/api\/admin\/users\/(\d+)\/gdpr-erase$/);
+  if (gdprEraseMatch && method === 'POST') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
+    const targetId = Number(gdprEraseMatch[1]);
+    if (targetId === user.id) {
+      return errJson('Du kannst dein eigenes Admin-Konto nicht löschen.', 400);
+    }
+    const body = await readJsonBody<{ mode: 'delete' | 'anonymize' }>(request);
+    const mode = body.mode === 'anonymize' ? 'anonymize' : 'delete';
+
     const existing = await db
       .prepare('SELECT role FROM users WHERE id = ?')
       .bind(targetId)
@@ -1152,8 +1471,25 @@ async function handleApi(
         return errJson('Der letzte aktive Administrator kann nicht gelöscht werden.', 400);
       }
     }
-    await db.prepare('DELETE FROM users WHERE id = ?').bind(targetId).run();
-    return json({ users: await listAllUsers(db) });
+
+    const res = await gdprEraseUser(db, targetId, mode);
+    await writeAuditLog(
+      db,
+      user,
+      mode === 'delete' ? 'gdpr.delete_user' : 'gdpr.anonymize_user',
+      mode === 'delete'
+        ? `Benutzer #${targetId} inkl. Person & ${res.deletedEntries} Dienstplan-Einträgen DSGVO-konform gelöscht`
+        : `Benutzer #${targetId} DSGVO-konform anonymisiert (${res.deletedEntries} sensible Einträge & alle Notizen entfernt)`
+    );
+
+    return json({
+      ok: true,
+      mode,
+      deletedEntries: res.deletedEntries,
+      users: await listAllUsers(db),
+      people: await listPeopleForUser(db, user),
+      teams: await listTeams(db),
+    });
   }
 
   const resetPwMatch = path.match(/^\/api\/admin\/users\/(\d+)\/reset-password$/);
@@ -1169,8 +1505,8 @@ async function handleApi(
       .prepare('UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?')
       .bind(hash, body.mustChangePassword !== false ? 1 : 0, targetId)
       .run();
-    // Invalidate existing sessions for target user
     await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetId).run();
+    await writeAuditLog(db, user, 'user.reset_password', `Startpasswort für Benutzer #${targetId} neu gesetzt`);
     return json({ ok: true });
   }
 
@@ -1189,27 +1525,14 @@ export default {
 
     try {
       return await handleApi(request, env, ctx);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error(
-        JSON.stringify({
-          message: 'worker request error',
-          method: request.method,
-          path: new URL(request.url).pathname,
-          error: msg,
-        })
-      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'PAYLOAD_TOO_LARGE') {
-        return errJson('Anfrage ist zu groß.', 413);
+        return errJson('Anfrage zu groß.', 413);
       }
-      if (
-        msg.includes('Benutzername') ||
-        msg.includes('Passwort') ||
-        msg.includes('Ungültig')
-      ) {
-        return errJson(msg, 400);
-      }
-      return errJson('Interner Serverfehler.', 500);
+      // DSGVO: Never log request payloads or health data — only error class/message
+      console.error(JSON.stringify({ message: 'unhandled api error', error: msg }));
+      return errJson(msg || 'Interner Serverfehler.', 500);
     }
   },
-} satisfies ExportedHandler<WorkerEnv>;
+};

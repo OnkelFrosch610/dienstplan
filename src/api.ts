@@ -309,4 +309,27 @@ export const api = {
     });
     return selected ?? null;
   },
+
+  async saveExportDownload(filename: string, content: string, mime: string): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return filename;
+    }
+    const ext = filename.endsWith('.csv') ? 'csv' : 'json';
+    const selected = await saveDialog({
+      title: 'DSGVO-Datenauskunft speichern',
+      defaultPath: filename,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
+    if (!selected) return null;
+    return invoke<string>('save_text_file', { path: selected, content });
+  },
 };

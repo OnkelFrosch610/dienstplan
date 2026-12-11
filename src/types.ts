@@ -20,8 +20,15 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 export type ViewMode = 'month' | 'year' | 'stats';
 export type YearViewScope = 'person' | 'team';
 export type AppMode = 'private' | 'company';
-export type UserRole = 'admin' | 'user';
+export type UserRole = 'admin' | 'teamlead' | 'user';
 export type UserVisibility = 'self_only' | 'team_masked' | 'team_full';
+
+export interface Team {
+  id: number;
+  name: string;
+  memberCount?: number;
+  createdAt: string;
+}
 
 export interface CloudUser {
   id: number;
@@ -29,6 +36,8 @@ export interface CloudUser {
   role: UserRole;
   personId: number | null;
   personName: string | null;
+  teamId: number | null;
+  teamName: string | null;
   visibility: UserVisibility;
   canEditSelf: boolean;
   mustChangePassword: boolean;
@@ -40,6 +49,7 @@ export interface CloudBootstrapPayload {
   companyName: string;
   user: CloudUser;
   settings: Record<string, string>;
+  teams: Team[];
   people: Person[];
   categories: Category[];
   entries: Entry[];
@@ -88,6 +98,8 @@ export interface Person {
   name: string;
   role: string;
   isSelf: boolean;
+  teamId?: number | null;
+  teamName?: string | null;
   defaultVacationDays?: number;
   sortOrder: number;
   createdAt: string;

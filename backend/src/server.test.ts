@@ -1,59 +1,126 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ensureSchema } from './db';
 import worker, { type MinimalExecutionContext, type WorkerEnv } from './index';
 import { createNodeSqliteD1Adapter } from './node-sqlite-d1';
-import { MASKED_ABSENCE_CATEGORY, type CloudBootstrapPayload } from './types';
+import type { CloudBootstrapPayload, CloudUser, Team } from './types';
 
-const noopCtx: MinimalExecutionContext = {
-  waitUntil(p: Promise<unknown>) {
+const tmpDirs: string[] = [];
+
+function makeTempDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dienstplan-server-test-'));
+  tmpDirs.push(dir);
+  const dbPath = path.join(dir, 'test.sqlite');
+  return createNodeSqliteD1Adapter(dbPath);
+}
+
+const dummyCtx: MinimalExecutionContext = {
+  waitUntil(p) {
     void p.catch(() => {});
   },
 };
 
-let cleanupFn: (() => void) | null = null;
-
-afterEach(() => {
-  cleanupFn?.();
-  cleanupFn = null;
-});
-
-function createTestEnv(): WorkerEnv {
-  const { db, close } = createNodeSqliteD1Adapter(':memory:');
-  cleanupFn = close;
-  return { DB: db, APP_ENV: 'test' };
-}
-
-async function reqJson<T>(
+async function reqJson<T = unknown>(
   env: WorkerEnv,
-  path: string,
-  opts: { method?: string; token?: string; body?: unknown } = {}
+  urlPath: string,
+  options: { method?: string; token?: string; body?: unknown } = {}
 ): Promise<{ status: number; data: T }> {
   const headers: Record<string, string> = {};
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
-  const req = new Request(`http://localhost:8787${path}`, {
-    method: opts.method ?? 'GET',
-    headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-  const res = await worker.fetch(req, env, noopCtx);
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (options.token) headers['Authorization'] = `Bearer ${options.token}`;
+
+  const res = await worker.fetch(
+    new Request(`http://localhost:8787${urlPath}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    }),
+    env,
+    dummyCtx
+  );
   const data = (await res.json()) as T;
   return { status: res.status, data };
 }
 
-describe('End-to-End Self-Hosted & Auto-Schema Flow (Worker + SQLite Adapter)', () => {
-  it('auto-creates schema on empty DB, initializes admin, enforces employee permissions & masks Krank', async () => {
-    const env = createTestEnv();
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
-    // 1. Fresh empty DB: /api/setup/status auto-creates all tables!
-    const statusRes = await reqJson<{ initialized: boolean }>(env, '/api/setup/status');
-    expect(statusRes.status).toBe(200);
-    expect(statusRes.data.initialized).toBe(false);
+describe('v1.5.0 RBAC (admin / teamlead / user), Teams & DSGVO Compliance', () => {
+  it('safely migrates a legacy pre-v1.5 DB (role CHECK without teamlead) without losing users', async () => {
+    const { db, close } = makeTempDb();
+    try {
+      // Simulate legacy v1.4 schema with old CHECK constraint & no team_id
+      await db.batch([
+        db.prepare(`CREATE TABLE people (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT '',
+          default_vacation_days REAL NOT NULL DEFAULT 30.0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`),
+        db.prepare(`CREATE TABLE users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+          person_id INTEGER UNIQUE REFERENCES people(id) ON DELETE SET NULL,
+          visibility TEXT NOT NULL DEFAULT 'team_masked' CHECK (visibility IN ('self_only', 'team_masked', 'team_full')),
+          can_edit_self INTEGER NOT NULL DEFAULT 1,
+          must_change_password INTEGER NOT NULL DEFAULT 0,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`),
+        db.prepare(`INSERT INTO people (name, role) VALUES ('Legacy Admin', 'Admin')`),
+        db.prepare(
+          `INSERT INTO users (username, password_hash, role, person_id) VALUES ('oldadmin', 'hash', 'admin', 1)`
+        ),
+      ]);
 
-    // 2. Initialize first company admin
-    const initRes = await reqJson<{ token: string; user: { id: number; personId: number; role: string } }>(
-      env,
-      '/api/setup/init',
-      {
+      await ensureSchema(db);
+
+      // Existing admin is preserved and new 'teamlead' role is now allowed!
+      const oldAdmin = await db
+        .prepare("SELECT username, role FROM users WHERE username = 'oldadmin'")
+        .first<{ username: string; role: string }>();
+      expect(oldAdmin).toEqual({ username: 'oldadmin', role: 'admin' });
+
+      await db
+        .prepare(
+          `INSERT INTO users (username, password_hash, role) VALUES ('lead1', 'hash', 'teamlead')`
+        )
+        .run();
+      const lead = await db
+        .prepare("SELECT username, role FROM users WHERE username = 'lead1'")
+        .first<{ username: string; role: string }>();
+      expect(lead).toEqual({ username: 'lead1', role: 'teamlead' });
+    } finally {
+      close();
+    }
+  });
+
+  it('enforces strict 3-role RBAC, team isolation, health-data protection, and DSGVO rights', async () => {
+    const { db, close } = makeTempDb();
+    const env: WorkerEnv = { DB: db, APP_ENV: 'test' };
+
+    try {
+      // 1. Fresh DB status includes public privacy notice
+      const st0 = await reqJson<{ initialized: boolean; privacyNotice: string }>(
+        env,
+        '/api/setup/status'
+      );
+      expect(st0.status).toBe(200);
+      expect(st0.data.initialized).toBe(false);
+      expect(st0.data.privacyNotice).toContain('DSGVO');
+
+      // 2. Initialize Admin
+      const initRes = await reqJson<{ token: string; user: CloudUser }>(env, '/api/setup/init', {
         method: 'POST',
         body: {
           companyName: 'Musterbetrieb GmbH',
@@ -62,175 +129,285 @@ describe('End-to-End Self-Hosted & Auto-Schema Flow (Worker + SQLite Adapter)', 
           password: 'SuperSecretPassword1',
           federalState: 'HE',
         },
-      }
-    );
-    expect(initRes.status).toBe(201);
-    const adminToken = initRes.data.token;
-    const adminPersonId = initRes.data.user.personId;
+      });
+      expect(initRes.status).toBe(201);
+      const adminToken = initRes.data.token;
 
-    // Second setup attempt must be rejected (409)
-    const secondInit = await reqJson(env, '/api/setup/init', {
-      method: 'POST',
-      body: { companyName: 'X', displayName: 'Hacker', username: 'h', password: 'Password123' },
-    });
-    expect(secondInit.status).toBe(409);
+      // 3. Admin creates 2 Teams: "Team Nord" & "Team Süd"
+      const t1 = await reqJson<Team[]>(env, '/api/admin/teams', {
+        method: 'POST',
+        token: adminToken,
+        body: { name: 'Team Nord' },
+      });
+      expect(t1.status).toBe(201);
+      const t2 = await reqJson<Team[]>(env, '/api/admin/teams', {
+        method: 'POST',
+        token: adminToken,
+        body: { name: 'Team Süd' },
+      });
+      expect(t2.status).toBe(201);
 
-    // 3. Admin creates a masked employee account
-    const createEmp = await reqJson<{ users: Array<{ username: string; personId: number }> }>(
-      env,
-      '/api/admin/users',
-      {
+      const teamNord = t2.data.find((t) => t.name === 'Team Nord')!;
+      const teamSued = t2.data.find((t) => t.name === 'Team Süd')!;
+
+      // 4. Admin creates Teamlead Nord, User Nord, and User Süd
+      const createLead = await reqJson<{ users: CloudUser[] }>(env, '/api/admin/users', {
         method: 'POST',
         token: adminToken,
         body: {
-          displayName: 'Erika Muster',
-          username: 'erika',
-          password: 'StartPassword1',
-          role: 'user',
-          visibility: 'team_masked',
-          canEditSelf: true,
-          mustChangePassword: true,
+          displayName: 'Lisa Leitung',
+          username: 'lead.nord',
+          password: 'Password123',
+          role: 'teamlead',
+          teamId: teamNord.id,
         },
-      }
-    );
-    expect(createEmp.status).toBe(201);
-    const erikaUser = createEmp.data.users.find((u) => u.username === 'erika')!;
-    expect(erikaUser).toBeDefined();
+      });
+      expect(createLead.status).toBe(201);
 
-    // 4. Admin records a sensitive "Krank" (K) entry with a private note on Admin's own row
-    const adminBoot = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
-      token: adminToken,
-    });
-    const krankCat = adminBoot.data.categories.find((c) => c.shortCode === 'K')!;
-    const urlaubCat = adminBoot.data.categories.find((c) => c.shortCode === 'U')!;
-    expect(krankCat.isSensitive).toBe(true);
+      const createUserNord = await reqJson<{ users: CloudUser[] }>(env, '/api/admin/users', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          displayName: 'Max Nord',
+          username: 'max.nord',
+          password: 'Password123',
+          role: 'user',
+          teamId: teamNord.id,
+        },
+      });
+      expect(createUserNord.status).toBe(201);
 
-    const adminWrite = await reqJson(env, '/api/entries/batch', {
-      method: 'POST',
-      token: adminToken,
-      body: {
-        year: 2026,
-        items: [
-          {
-            personId: adminPersonId,
-            date: '2026-07-06',
-            categoryId: krankCat.id,
-            note: 'Vertrauliche Diagnose',
-          },
-        ],
-      },
-    });
-    expect(adminWrite.status).toBe(200);
+      const createUserSued = await reqJson<{ users: CloudUser[] }>(env, '/api/admin/users', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          displayName: 'Susi Süd',
+          username: 'susi.sued',
+          password: 'Password123',
+          role: 'user',
+          teamId: teamSued.id,
+        },
+      });
+      expect(createUserSued.status).toBe(201);
 
-    // 5. Employee logs in and fetches bootstrap -> Admin's Krank must be masked to ABW & note stripped
-    const empLogin = await reqJson<{ token: string }>(env, '/api/auth/login', {
-      method: 'POST',
-      body: { username: 'erika', password: 'StartPassword1' },
-    });
-    expect(empLogin.status).toBe(200);
-    const empToken = empLogin.data.token;
+      const leadUser = createUserSued.data.users.find((u) => u.username === 'lead.nord')!;
+      const maxUser = createUserSued.data.users.find((u) => u.username === 'max.nord')!;
+      const susiUser = createUserSued.data.users.find((u) => u.username === 'susi.sued')!;
 
-    const empBoot = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
-      token: empToken,
-    });
-    expect(empBoot.status).toBe(200);
-    const adminEntrySeenByEmp = empBoot.data.entries.find(
-      (e) => e.personId === adminPersonId && e.date === '2026-07-06'
-    )!;
-    expect(adminEntrySeenByEmp.categoryId).toBe(MASKED_ABSENCE_CATEGORY.id);
-    expect(adminEntrySeenByEmp.note).toBe('');
+      // 5. Admin enters sensitive "Krank" (K) entries with medical notes for both Max (Nord) & Susi (Süd), plus an old 2020 entry
+      const adminBoot = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: adminToken,
+      });
+      const krankCat = adminBoot.data.categories.find((c) => c.shortCode === 'K')!;
+      const urlaubCat = adminBoot.data.categories.find((c) => c.shortCode === 'U')!;
 
-    // 6. Employee CANNOT edit Admin's row (403 Forbidden)
-    const forbiddenEdit = await reqJson(env, '/api/entries/batch', {
-      method: 'POST',
-      token: empToken,
-      body: {
-        year: 2026,
-        items: [{ personId: adminPersonId, date: '2026-07-07', categoryId: urlaubCat.id }],
-      },
-    });
-    expect(forbiddenEdit.status).toBe(403);
+      await reqJson(env, '/api/entries/batch', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          year: 2026,
+          items: [
+            {
+              personId: maxUser.personId!,
+              date: '2026-07-06',
+              categoryId: krankCat.id,
+              note: 'Vertrauliche Diagnose Nord',
+            },
+            {
+              personId: susiUser.personId!,
+              date: '2026-07-06',
+              categoryId: krankCat.id,
+              note: 'Vertrauliche Diagnose Süd',
+            },
+            {
+              personId: maxUser.personId!,
+              date: '2020-01-10',
+              categoryId: urlaubCat.id,
+              note: 'Uralter Eintrag',
+            },
+          ],
+        },
+      });
 
-    // 7. Employee CAN edit her own row (including half-day 0.5, 200 OK)
-    const selfEdit = await reqJson(env, '/api/entries/batch', {
-      method: 'POST',
-      token: empToken,
-      body: {
-        year: 2026,
-        items: [
-          {
-            personId: erikaUser.personId,
-            date: '2026-07-08',
-            categoryId: urlaubCat.id,
-            dayFraction: 0.5,
-          },
-        ],
-      },
-    });
-    expect(selfEdit.status).toBe(200);
-    const updatedEntries = selfEdit.data as Array<{
-      personId: number;
-      date: string;
-      dayFraction: number;
-    }>;
-    const savedHalf = updatedEntries.find(
-      (e) => e.personId === erikaUser.personId && e.date === '2026-07-08'
-    );
-    expect(savedHalf?.dayFraction).toBe(0.5);
+      // Log in all 3 roles
+      const leadToken = (
+        await reqJson<{ token: string }>(env, '/api/auth/login', {
+          method: 'POST',
+          body: { username: 'lead.nord', password: 'Password123' },
+        })
+      ).data.token;
+      const maxToken = (
+        await reqJson<{ token: string }>(env, '/api/auth/login', {
+          method: 'POST',
+          body: { username: 'max.nord', password: 'Password123' },
+        })
+      ).data.token;
+      const susiToken = (
+        await reqJson<{ token: string }>(env, '/api/auth/login', {
+          method: 'POST',
+          body: { username: 'susi.sued', password: 'Password123' },
+        })
+      ).data.token;
 
-    // 8. Leave Request Workflow (v1.4.0): Employee requests vacation -> GU painted -> Admin approves -> U painted
-    const createReq = await reqJson(env, '/api/leave-requests', {
-      method: 'POST',
-      token: empToken,
-      body: {
-        dates: ['2026-08-10', '2026-08-11'],
-        requestType: 'U',
-        note: 'Sommerurlaub Ostsee',
-      },
-    });
-    expect(createReq.status).toBe(201);
-    const createdReqId = (createReq.data as { id: number }).id;
+      // 6. Verify TEAMLEAD (Team Nord): sees Team Nord including Krank, ZERO data from Team Süd!
+      const leadBoot = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: leadToken,
+      });
+      expect(leadBoot.status).toBe(200);
+      const leadPersonIds = leadBoot.data.people.map((p) => p.id);
+      expect(leadPersonIds).toContain(leadUser.personId);
+      expect(leadPersonIds).toContain(maxUser.personId);
+      expect(leadPersonIds).not.toContain(susiUser.personId);
+      // Teamlead sees Max's Krank entry directly
+      const maxKrankSeenByLead = leadBoot.data.entries.find(
+        (e) => e.personId === maxUser.personId && e.date === '2026-07-06'
+      );
+      expect(maxKrankSeenByLead?.categoryId).toBe(krankCat.id);
+      // Teamlead NEVER receives Susi's entries
+      expect(leadBoot.data.entries.some((e) => e.personId === susiUser.personId)).toBe(false);
 
-    // Pending request automatically paints GU in the roster
-    const entriesAfterReq = await reqJson(env, '/api/entries?year=2026', { token: adminToken });
-    const guCat = adminBoot.data.categories.find((c) => c.shortCode === 'GU')!;
-    expect(guCat).toBeDefined();
-    const pendingEntries = (entriesAfterReq.data as Array<{ personId: number; date: string; categoryId: number }>).filter(
-      (e) => e.personId === erikaUser.personId && (e.date === '2026-08-10' || e.date === '2026-08-11')
-    );
-    expect(pendingEntries).toHaveLength(2);
-    expect(pendingEntries.every((e) => e.categoryId === guCat.id)).toBe(true);
+      // Teamlead CAN edit Max (own team), CANNOT edit Susi (other team)
+      const leadEditNord = await reqJson(env, '/api/entries/batch', {
+        method: 'POST',
+        token: leadToken,
+        body: {
+          year: 2026,
+          items: [{ personId: maxUser.personId!, date: '2026-07-08', categoryId: urlaubCat.id, dayFraction: 0.5 }],
+        },
+      });
+      expect(leadEditNord.status).toBe(200);
 
-    // Employee CANNOT approve own request (403)
-    const empDecide = await reqJson(env, `/api/leave-requests/${createdReqId}/decide`, {
-      method: 'POST',
-      token: empToken,
-      body: { decision: 'approved' },
-    });
-    expect(empDecide.status).toBe(403);
+      const leadEditSued = await reqJson(env, '/api/entries/batch', {
+        method: 'POST',
+        token: leadToken,
+        body: {
+          year: 2026,
+          items: [{ personId: susiUser.personId!, date: '2026-07-08', categoryId: urlaubCat.id }],
+        },
+      });
+      expect(leadEditSued.status).toBe(403);
 
-    // Admin approves request -> GU converted to confirmed U
-    const adminApprove = await reqJson(env, `/api/leave-requests/${createdReqId}/decide`, {
-      method: 'POST',
-      token: adminToken,
-      body: { decision: 'approved', adminNote: 'Viel Spaß!' },
-    });
-    expect(adminApprove.status).toBe(200);
+      // Teamlead CANNOT access admin users, teams CRUD, or audit logs
+      expect((await reqJson(env, '/api/admin/users', { token: leadToken })).status).toBe(403);
+      expect((await reqJson(env, '/api/admin/audit-logs', { token: leadToken })).status).toBe(403);
+      expect(
+        (
+          await reqJson(env, '/api/admin/teams', {
+            method: 'POST',
+            token: leadToken,
+            body: { name: 'HackTeam' },
+          })
+        ).status
+      ).toBe(403);
 
-    const entriesAfterApprove = await reqJson(env, '/api/entries?year=2026', { token: adminToken });
-    const approvedEntries = (entriesAfterApprove.data as Array<{ personId: number; date: string; categoryId: number }>).filter(
-      (e) => e.personId === erikaUser.personId && (e.date === '2026-08-10' || e.date === '2026-08-11')
-    );
-    expect(approvedEntries.every((e) => e.categoryId === urlaubCat.id)).toBe(true);
+      // 7. Verify USER (Max Nord): strict Art. 5 data minimization — sees ONLY himself!
+      const maxBoot = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: maxToken,
+      });
+      expect(maxBoot.status).toBe(200);
+      expect(maxBoot.data.people).toHaveLength(1);
+      expect(maxBoot.data.people[0].id).toBe(maxUser.personId);
+      expect(maxBoot.data.entries.every((e) => e.personId === maxUser.personId)).toBe(true);
+      // Max CANNOT see Susi or Lisa anywhere
+      expect(maxBoot.data.people.some((p) => p.id === susiUser.personId || p.id === leadUser.personId)).toBe(
+        false
+      );
 
-    // 9. Audit Log (v1.4.0): Forbidden for Employee, visible for Admin with real actions
-    const empAudit = await reqJson(env, '/api/admin/audit-logs', { token: empToken });
-    expect(empAudit.status).toBe(403);
+      // 8. Leave request isolation: Susi submits request -> Teamlead Nord CANNOT approve Susi's request (403); Max submits -> Teamlead Nord CAN approve (200)!
+      const susiReq = await reqJson<{ id: number }>(env, '/api/leave-requests', {
+        method: 'POST',
+        token: susiToken,
+        body: { dates: ['2026-09-07'], requestType: 'U' },
+      });
+      expect(susiReq.status).toBe(201);
+      expect(
+        (
+          await reqJson(env, `/api/leave-requests/${susiReq.data.id}/decide`, {
+            method: 'POST',
+            token: leadToken,
+            body: { decision: 'approved' },
+          })
+        ).status
+      ).toBe(403);
 
-    const adminAudit = await reqJson(env, '/api/admin/audit-logs?limit=50', { token: adminToken });
-    expect(adminAudit.status).toBe(200);
-    const logs = adminAudit.data as Array<{ action: string; summary: string }>;
-    expect(logs.some((l) => l.action === 'leave_request.create')).toBe(true);
-    expect(logs.some((l) => l.action === 'leave_request.approve')).toBe(true);
+      const maxReq = await reqJson<{ id: number }>(env, '/api/leave-requests', {
+        method: 'POST',
+        token: maxToken,
+        body: { dates: ['2026-09-08'], requestType: 'U' },
+      });
+      expect(maxReq.status).toBe(201);
+      expect(
+        (
+          await reqJson(env, `/api/leave-requests/${maxReq.data.id}/decide`, {
+            method: 'POST',
+            token: leadToken,
+            body: { decision: 'approved', adminNote: 'Passt für Team Nord!' },
+          })
+        ).status
+      ).toBe(200);
+
+      // 9. Art. 15 & Art. 20 DSGVO: Personal data export (JSON & CSV) for normal user
+      const jsonExport = await reqJson<{
+        account: { username: string };
+        entries: Array<{ date: string }>;
+      }>(env, '/api/me/export?format=json', { token: maxToken });
+      expect(jsonExport.status).toBe(200);
+      expect(jsonExport.data.account.username).toBe('max.nord');
+      expect(jsonExport.data.entries.length).toBeGreaterThanOrEqual(2);
+
+      const csvRes = await worker.fetch(
+        new Request('http://localhost:8787/api/me/export?format=csv', {
+          headers: { Authorization: `Bearer ${maxToken}` },
+        }),
+        env,
+        dummyCtx
+      );
+      expect(csvRes.status).toBe(200);
+      const csvText = await csvRes.text();
+      expect(csvText).toContain('DSGVO Datenauskunft');
+      expect(csvText).toContain('max.nord');
+
+      // 10. Audit-Log (Art. 5 Abs. 2 + Art. 9 DSGVO): Admin sees logs, NEVER contains plaintext "Krank" or diagnosis!
+      const auditRes = await reqJson<Array<{ action: string; summary: string }>>(
+        env,
+        '/api/admin/audit-logs?limit=100',
+        { token: adminToken }
+      );
+      expect(auditRes.status).toBe(200);
+      expect(auditRes.data.some((l) => l.action === 'gdpr.export')).toBe(true);
+      const allSummaries = auditRes.data.map((l) => l.summary).join(' ');
+      expect(allSummaries).not.toContain('Vertrauliche Diagnose');
+      expect(allSummaries).not.toContain('Krank (K)');
+
+      // 11. DSGVO Retention Cleanup: deletes 2020 entry, preserves 2026 entries
+      const cleanup = await reqJson<{ deletedEntries: number }>(env, '/api/admin/gdpr/cleanup', {
+        method: 'POST',
+        token: adminToken,
+        body: { retentionMonths: 36 },
+      });
+      expect(cleanup.status).toBe(200);
+      expect(cleanup.data.deletedEntries).toBeGreaterThanOrEqual(1);
+
+      // 12. Art. 17 DSGVO Anonymization (Susi) & Full Delete (Max)
+      const anonRes = await reqJson<{ ok: boolean; deletedEntries: number }>(
+        env,
+        `/api/admin/users/${susiUser.id}/gdpr-erase`,
+        { method: 'POST', token: adminToken, body: { mode: 'anonymize' } }
+      );
+      expect(anonRes.status).toBe(200);
+      expect(anonRes.data.deletedEntries).toBeGreaterThanOrEqual(1); // Susi's Krank entry removed!
+      // Susi's token is immediately invalidated
+      expect((await reqJson(env, '/api/auth/me', { token: susiToken })).status).toBe(401);
+
+      const delRes = await reqJson<{ ok: boolean }>(
+        env,
+        `/api/admin/users/${maxUser.id}/gdpr-erase`,
+        { method: 'POST', token: adminToken, body: { mode: 'delete' } }
+      );
+      expect(delRes.status).toBe(200);
+      expect((await reqJson(env, '/api/auth/me', { token: maxToken })).status).toBe(401);
+    } finally {
+      close();
+    }
   });
 });

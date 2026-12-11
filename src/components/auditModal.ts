@@ -35,7 +35,19 @@ function actionLabelDe(action: string): { label: string; cls: string } {
       return { label: 'Urlaubskonto', cls: 'neutral' };
     case 'user.create':
     case 'user.update':
+    case 'user.delete':
+    case 'user.reset_password':
       return { label: 'Benutzer', cls: 'accent' };
+    case 'team.create':
+    case 'team.update':
+    case 'team.delete':
+      return { label: 'Team', cls: 'accent' };
+    case 'gdpr.export':
+      return { label: 'DSGVO Export', cls: 'ok' };
+    case 'gdpr.delete_user':
+    case 'gdpr.anonymize_user':
+    case 'gdpr.retention_cleanup':
+      return { label: 'DSGVO Löschung', cls: 'danger' };
     default:
       return { label: action, cls: 'neutral' };
   }

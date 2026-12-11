@@ -65,6 +65,10 @@ export function renderAuthScreen(): HTMLElement {
   let checkingStatus = Boolean(serverUrl);
   let initialized: boolean | null = null;
   let companyName = 'Betrieblicher Dienstplan';
+  let privacyNotice = '';
+  let privacyContact = '';
+  let retentionMonths = 36;
+  let showPrivacy = false;
   let statusError = '';
   let formError = '';
   let submitting = false;
@@ -86,6 +90,9 @@ export function renderAuthScreen(): HTMLElement {
       const res = await cloudClient.getSetupStatus(serverUrl);
       initialized = res.initialized;
       companyName = res.companyName || 'Betrieblicher Dienstplan';
+      privacyNotice = res.privacyNotice || '';
+      privacyContact = res.privacyContact || '';
+      retentionMonths = typeof res.retentionMonths === 'number' ? res.retentionMonths : 36;
       checkingStatus = false;
       renderLoginCard();
     } catch (err) {
@@ -198,10 +205,35 @@ export function renderAuthScreen(): HTMLElement {
             <span style="font-size:11px;color:var(--text-tertiary)">
               Server: <code style="font-size:10.5px">${escapeHtml(serverUrl || 'Noch nicht festgelegt')}</code>
             </span>
-            <button type="button" class="btn btn-sm btn-ghost" data-action="toggle-server">
-              ${showServerEditor ? 'Ausblenden' : 'Server-Adresse ändern'}
-            </button>
+            <div style="display:flex;gap:6px">
+              ${
+                privacyNotice
+                  ? `<button type="button" class="btn btn-sm btn-ghost" data-action="toggle-privacy">Datenschutz (DSGVO)</button>`
+                  : ''
+              }
+              <button type="button" class="btn btn-sm btn-ghost" data-action="toggle-server">
+                ${showServerEditor ? 'Ausblenden' : 'Server-Adresse ändern'}
+              </button>
+            </div>
           </div>
+          ${
+            showPrivacy && privacyNotice
+              ? `<div class="privacy-notice-box" style="margin-top:8px">
+                  <div style="font-weight:700;margin-bottom:4px">Datenschutzhinweis (DSGVO)</div>
+                  <div>${escapeHtml(privacyNotice)}</div>
+                  ${
+                    retentionMonths > 0
+                      ? `<div style="margin-top:4px;opacity:0.85"><strong>Speicherdauer:</strong> Automatische Löschung nach ${retentionMonths} Monaten.</div>`
+                      : ''
+                  }
+                  ${
+                    privacyContact
+                      ? `<div style="margin-top:2px;opacity:0.85"><strong>Verantwortlicher / Kontakt:</strong> ${escapeHtml(privacyContact)}</div>`
+                      : ''
+                  }
+                </div>`
+              : ''
+          }
           ${
             showServerEditor
               ? `<div style="display:flex;gap:6px;margin-top:8px">
@@ -220,6 +252,11 @@ export function renderAuthScreen(): HTMLElement {
 
     screen.querySelector('[data-action="toggle-server"]')?.addEventListener('click', () => {
       showServerEditor = !showServerEditor;
+      renderLoginCard();
+    });
+
+    screen.querySelector('[data-action="toggle-privacy"]')?.addEventListener('click', () => {
+      showPrivacy = !showPrivacy;
       renderLoginCard();
     });
 

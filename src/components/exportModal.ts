@@ -27,9 +27,10 @@ export function openExportModal(initialTab: ExportModalTab = 'pdf'): void {
 
   let activeTab: ExportModalTab = initialTab;
   const selfPerson = store.getSelfPerson();
+  const singleUserOnly = store.isStrictSingleUser();
 
   const pdfOptions: ExportOptions = {
-    scope: 'team',
+    scope: singleUserOnly ? 'self' : 'team',
     period: store.state.viewMode === 'year' ? 'year' : 'month',
     year: store.state.year,
     month: store.state.month,
@@ -40,7 +41,7 @@ export function openExportModal(initialTab: ExportModalTab = 'pdf'): void {
   };
 
   const icsOptions: IcsExportOptions = {
-    scope: selfPerson ? 'self' : 'team',
+    scope: singleUserOnly || selfPerson ? 'self' : 'team',
     period: store.state.viewMode === 'year' ? 'year' : 'month',
     year: store.state.year,
     month: store.state.month,
@@ -132,13 +133,17 @@ export function openExportModal(initialTab: ExportModalTab = 'pdf'): void {
           <div class="form-field">
             <span class="form-label">Personenfilter</span>
             <div class="radio-cards">
-              <label class="radio-card ${pdfOptions.scope === 'team' ? 'selected' : ''}">
-                <input type="radio" name="pdf-scope" value="team" ${pdfOptions.scope === 'team' ? 'checked' : ''} />
-                <div>
-                  <div class="radio-card-title">Gesamtes Team</div>
-                  <div class="radio-card-sub">Alle ${s.people.length} angelegten Personen</div>
-                </div>
-              </label>
+              ${
+                !singleUserOnly
+                  ? `<label class="radio-card ${pdfOptions.scope === 'team' ? 'selected' : ''}">
+                      <input type="radio" name="pdf-scope" value="team" ${pdfOptions.scope === 'team' ? 'checked' : ''} />
+                      <div>
+                        <div class="radio-card-title">${store.isTeamlead() ? 'Mein Team' : 'Gesamtes Team'}</div>
+                        <div class="radio-card-sub">Alle ${s.people.length} sichtbaren Personen</div>
+                      </div>
+                    </label>`
+                  : ''
+              }
               <label class="radio-card ${pdfOptions.scope === 'self' ? 'selected' : ''}" style="${!canFilterSelf ? 'opacity:0.55;cursor:not-allowed' : ''}">
                 <input type="radio" name="pdf-scope" value="self" ${pdfOptions.scope === 'self' ? 'checked' : ''} ${!canFilterSelf ? 'disabled' : ''} />
                 <div>
@@ -393,13 +398,17 @@ export function openExportModal(initialTab: ExportModalTab = 'pdf'): void {
                   </div>
                 </div>
               </label>
-              <label class="radio-card ${icsOptions.scope === 'team' ? 'selected' : ''}">
-                <input type="radio" name="ics-scope" value="team" ${icsOptions.scope === 'team' ? 'checked' : ''} />
-                <div>
-                  <div class="radio-card-title">Gesamtes Team</div>
-                  <div class="radio-card-sub">Alle ${s.people.length} angelegten Personen</div>
-                </div>
-              </label>
+              ${
+                !singleUserOnly
+                  ? `<label class="radio-card ${icsOptions.scope === 'team' ? 'selected' : ''}">
+                      <input type="radio" name="ics-scope" value="team" ${icsOptions.scope === 'team' ? 'checked' : ''} />
+                      <div>
+                        <div class="radio-card-title">${store.isTeamlead() ? 'Mein Team' : 'Gesamtes Team'}</div>
+                        <div class="radio-card-sub">Alle ${s.people.length} sichtbaren Personen</div>
+                      </div>
+                    </label>`
+                  : ''
+              }
             </div>
           </div>
 

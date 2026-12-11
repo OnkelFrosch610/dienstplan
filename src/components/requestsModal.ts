@@ -85,7 +85,7 @@ export function openLeaveRequestsModal(): void {
   sheet.setAttribute('role', 'dialog');
   sheet.setAttribute('aria-modal', 'true');
 
-  const isAdmin = store.isAdmin();
+  const canDecide = store.canManageTeamData();
   const selfPerson = store.getSelfPerson();
   const todayIso = getTodayIso();
 
@@ -128,7 +128,7 @@ export function openLeaveRequestsModal(): void {
     const visibleRequests =
       filterTab === 'pending' ? requests.filter((r) => r.status === 'pending') : requests;
 
-    const canSubmitForSelf = isAdmin || Boolean(selfPerson);
+    const canSubmitForSelf = canDecide || Boolean(selfPerson);
 
     const reqRowsHtml = loading
       ? `<div class="muted-note" style="padding:18px 0;text-align:center">Anträge werden geladen …</div>`
@@ -147,7 +147,7 @@ export function openLeaveRequestsModal(): void {
             const typeLabel = req.requestType === 'SU' ? 'Sonderurlaub (SU)' : 'Urlaub (U)';
             const isOwnPending =
               req.status === 'pending' &&
-              (isAdmin || (selfPerson && req.personId === selfPerson.id));
+              (canDecide || (selfPerson && req.personId === selfPerson.id));
 
             return `
               <div class="req-card" data-req-id="${req.id}">
@@ -178,7 +178,7 @@ export function openLeaveRequestsModal(): void {
                 }
 
                 ${
-                  req.status === 'pending' && isAdmin
+                  req.status === 'pending' && canDecide
                     ? `<div class="req-admin-actions">
                         <input type="text" class="field-input req-admin-note-input" data-admin-note="${req.id}" maxlength="200" placeholder="Optionaler Kommentar (z. B. Genehmigt / Vertretung geklärt) …" />
                         <div class="btn-row">
@@ -219,7 +219,7 @@ export function openLeaveRequestsModal(): void {
 
                 <div class="req-form-grid">
                   ${
-                    isAdmin && store.state.people.length > 1
+                    canDecide && store.state.people.length > 1
                       ? `<div class="form-field">
                           <label class="form-label" for="req-person">Mitarbeiter</label>
                           <select id="req-person" class="select-macos" style="max-width:none;width:100%">
@@ -343,7 +343,7 @@ export function openLeaveRequestsModal(): void {
       render();
       try {
         const res = await cloudClient.createLeaveRequest({
-          ...(isAdmin && selectedPersonId ? { personId: selectedPersonId } : {}),
+          ...(canDecide && selectedPersonId ? { personId: selectedPersonId } : {}),
           dates,
           requestType,
           halfDay: dates.length === 1 && halfDay,

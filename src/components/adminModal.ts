@@ -1,17 +1,18 @@
 import { cloudClient } from '../cloudClient';
 import { store } from '../state';
-import type { CloudUser, UserRole, UserVisibility } from '../types';
+import type { CloudUser, Team, UserRole } from '../types';
 import { escapeHtml } from '../utils';
+import { openAuditLogModal } from './auditModal';
 import { ICONS } from './icons';
 import { closeActiveModal } from './modals';
 
-const VISIBILITY_LABELS: Record<UserVisibility, string> = {
-  self_only: 'Nur eigener Plan',
-  team_masked: 'Team (Krank als „Abwesend“)',
-  team_full: 'Team komplett lesend',
+const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Admin',
+  teamlead: 'Teamleitung',
+  user: 'Mitarbeiter',
 };
 
-export function openAdminUsersModal(): void {
+export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'users'): void {
   if (!store.isCompanyMode() || !store.isAdmin()) return;
   closeActiveModal();
 
@@ -22,17 +23,25 @@ export function openAdminUsersModal(): void {
   const sheet = document.createElement('div');
   sheet.className = 'modal-sheet xl';
 
+  let activeTab: 'users' | 'teams' | 'gdpr' = initialTab;
   let users: CloudUser[] = [];
+  let teams: Team[] = [...store.state.teams];
   let loading = true;
   let errorMsg = '';
   let resetTargetId: number | null = null;
+  let eraseTargetId: number | null = null;
 
-  const loadUsers = async () => {
+  const loadData = async () => {
     loading = true;
     errorMsg = '';
     render();
     try {
-      users = await cloudClient.listUsers();
+      const [uList, tList] = await Promise.all([
+        cloudClient.listUsers(),
+        cloudClient.listAdminTeams(),
+      ]);
+      users = uList;
+      teams = tList;
       loading = false;
       render();
     } catch (err) {
@@ -44,86 +53,106 @@ export function openAdminUsersModal(): void {
 
   const render = () => {
     const currentUserId = store.state.cloudUser?.id ?? -1;
+    const settings = store.state.settings;
+    const retentionMonths = Number(settings.retention_months ?? '36');
+    const privacyContact = settings.privacy_contact ?? '';
+    const privacyNotice = settings.privacy_notice ?? '';
 
-    const usersRowsHtml = loading
-      ? `<div class="muted-note" style="padding:14px 0">Benutzerkonten werden geladen …</div>`
-      : users.length === 0
-      ? `<div class="muted-note">Keine Benutzer gefunden.</div>`
-      : users
-          .map((u) => {
-            const isMe = u.id === currentUserId;
-            const showReset = resetTargetId === u.id;
-            return `
-              <div class="admin-user-row ${!u.isActive ? 'is-inactive' : ''}" data-user-id="${u.id}">
-                <div class="admin-user-main">
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <strong>${escapeHtml(u.personName || u.username)}</strong>
-                    <code style="font-size:11px;color:var(--text-secondary)">@${escapeHtml(u.username)}</code>
-                    <span class="self-badge" style="${
-                      u.role === 'admin'
-                        ? ''
-                        : 'background:var(--bg-control);color:var(--text-secondary)'
-                    }">${u.role === 'admin' ? 'Admin' : 'Mitarbeiter'}</span>
-                    ${isMe ? '<span class="self-badge" style="background:rgba(16,185,129,0.16);color:#059669">Du</span>' : ''}
-                    ${!u.isActive ? '<span class="self-badge" style="background:var(--danger-soft);color:var(--danger)">Deaktiviert</span>' : ''}
-                  </div>
-                  <div class="admin-user-controls">
-                    <select class="select-macos" style="height:26px;font-size:11.5px;max-width:130px" data-user-role="${u.id}" title="Rolle">
-                      <option value="user" ${u.role === 'user' ? 'selected' : ''}>Mitarbeiter</option>
-                      <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
-                    </select>
-                    <select class="select-macos" style="height:26px;font-size:11.5px;max-width:215px" data-user-vis="${u.id}" ${u.role === 'admin' ? 'disabled' : ''} title="Sichtbarkeit im Dienstplan">
-                      <option value="self_only" ${u.visibility === 'self_only' ? 'selected' : ''}>${VISIBILITY_LABELS.self_only}</option>
-                      <option value="team_masked" ${u.visibility === 'team_masked' ? 'selected' : ''}>${VISIBILITY_LABELS.team_masked}</option>
-                      <option value="team_full" ${u.visibility === 'team_full' ? 'selected' : ''}>${VISIBILITY_LABELS.team_full}</option>
-                    </select>
-                    <label class="checkbox-row" style="font-size:11.5px">
-                      <input type="checkbox" data-user-edit="${u.id}" ${u.canEditSelf || u.role === 'admin' ? 'checked' : ''} ${u.role === 'admin' ? 'disabled' : ''} />
-                      <span>Eigene Tage bearbeitbar</span>
-                    </label>
-                  </div>
-                </div>
+    const teamOptionsHtml = (selectedId: number | null) =>
+      `<option value="">Kein Team</option>` +
+      teams
+        .map(
+          (t) =>
+            `<option value="${t.id}" ${selectedId === t.id ? 'selected' : ''}>${escapeHtml(t.name)}</option>`
+        )
+        .join('');
 
-                <div class="admin-user-actions">
-                  <button type="button" class="btn btn-sm" data-open-reset="${u.id}">Passwort neu</button>
+    let bodyHtml = '';
+
+    if (activeTab === 'users') {
+      const usersRowsHtml = loading
+        ? `<div class="muted-note" style="padding:14px 0">Benutzerkonten werden geladen …</div>`
+        : users.length === 0
+        ? `<div class="muted-note">Keine Benutzer gefunden.</div>`
+        : users
+            .map((u) => {
+              const isMe = u.id === currentUserId;
+              const showReset = resetTargetId === u.id;
+              const showErase = eraseTargetId === u.id;
+              const roleBadgeStyle =
+                u.role === 'admin'
+                  ? ''
+                  : u.role === 'teamlead'
+                  ? 'background:rgba(139,92,246,0.16);color:#7c3aed'
+                  : 'background:var(--bg-control);color:var(--text-secondary)';
+              return `
+                <div class="admin-user-row ${!u.isActive ? 'is-inactive' : ''}" data-user-id="${u.id}">
+                  <div class="admin-user-main">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <strong>${escapeHtml(u.personName || u.username)}</strong>
+                      <code style="font-size:11px;color:var(--text-secondary)">@${escapeHtml(u.username)}</code>
+                      <span class="self-badge" style="${roleBadgeStyle}">${ROLE_LABELS[u.role]}</span>
+                      ${u.teamName ? `<span class="req-type-pill">${escapeHtml(u.teamName)}</span>` : ''}
+                      ${isMe ? '<span class="self-badge" style="background:rgba(16,185,129,0.16);color:#059669">Du</span>' : ''}
+                      ${!u.isActive ? '<span class="self-badge" style="background:var(--danger-soft);color:var(--danger)">Deaktiviert</span>' : ''}
+                    </div>
+                    <div class="admin-user-controls">
+                      <select class="select-macos" style="height:26px;font-size:11.5px;max-width:140px" data-user-role="${u.id}" title="Rolle (RBAC)">
+                        <option value="user" ${u.role === 'user' ? 'selected' : ''}>Mitarbeiter (nur Ich)</option>
+                        <option value="teamlead" ${u.role === 'teamlead' ? 'selected' : ''}>Teamleitung (eigenes Team)</option>
+                        <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Administrator (alles)</option>
+                      </select>
+                      <select class="select-macos" style="height:26px;font-size:11.5px;max-width:165px" data-user-team="${u.id}" title="Team-Zugehörigkeit">
+                        ${teamOptionsHtml(u.teamId)}
+                      </select>
+                      <label class="checkbox-row" style="font-size:11.5px">
+                        <input type="checkbox" data-user-edit="${u.id}" ${u.canEditSelf || u.role !== 'user' ? 'checked' : ''} ${u.role !== 'user' ? 'disabled' : ''} />
+                        <span>Eigene Tage bearbeitbar</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="admin-user-actions">
+                    <button type="button" class="btn btn-sm" data-open-reset="${u.id}">Passwort neu</button>
+                    ${
+                      !isMe
+                        ? `<button type="button" class="btn btn-sm" data-toggle-active="${u.id}">${u.isActive ? 'Sperren' : 'Aktivieren'}</button>
+                           <button type="button" class="btn btn-sm btn-danger" data-open-erase="${u.id}" title="DSGVO Löschen oder Anonymisieren">DSGVO …</button>`
+                        : ''
+                    }
+                  </div>
+
                   ${
-                    !isMe
-                      ? `<button type="button" class="btn btn-sm" data-toggle-active="${u.id}">${u.isActive ? 'Sperren' : 'Aktivieren'}</button>
-                         <button type="button" class="mini-icon-btn danger" data-delete-user="${u.id}" title="Benutzer löschen">${ICONS.trash}</button>`
+                    showReset
+                      ? `<div class="admin-reset-bar">
+                          <input type="password" class="field-input" style="height:28px;flex:1" data-reset-input="${u.id}" minlength="6" placeholder="Neues Startpasswort (mind. 6 Zeichen) …" />
+                          <button type="button" class="btn btn-sm btn-primary" data-confirm-reset="${u.id}">Setzen</button>
+                          <button type="button" class="btn btn-sm" data-cancel-inline>Abbrechen</button>
+                        </div>`
+                      : ''
+                  }
+
+                  ${
+                    showErase
+                      ? `<div class="admin-reset-bar" style="flex-wrap:wrap">
+                          <span style="font-size:11.5px;color:var(--text-secondary);flex:1;min-width:220px">
+                            <strong>Art. 17 DSGVO (${escapeHtml(u.personName || u.username)}):</strong> Komplett entfernen oder Dienstplan-Historie anonymisieren (löscht Login, Namen, Notizen & Krank-Einträge)?
+                          </span>
+                          <button type="button" class="btn btn-sm" data-gdpr-erase="${u.id}" data-mode="anonymize">Anonymisieren</button>
+                          <button type="button" class="btn btn-sm btn-danger" data-gdpr-erase="${u.id}" data-mode="delete">Vollständig löschen</button>
+                          <button type="button" class="btn btn-sm" data-cancel-inline>Abbrechen</button>
+                        </div>`
                       : ''
                   }
                 </div>
+              `;
+            })
+            .join('');
 
-                ${
-                  showReset
-                    ? `<div class="admin-reset-bar">
-                        <input type="password" class="field-input" style="height:28px;flex:1" data-reset-input="${u.id}" minlength="6" placeholder="Neues Startpasswort (mind. 6 Zeichen) …" />
-                        <button type="button" class="btn btn-sm btn-primary" data-confirm-reset="${u.id}">Setzen</button>
-                        <button type="button" class="btn btn-sm" data-cancel-reset>Abbrechen</button>
-                      </div>`
-                    : ''
-                }
-              </div>
-            `;
-          })
-          .join('');
-
-    sheet.innerHTML = `
-      <div class="modal-header">
-        <div>
-          <h3>Benutzer & Rechte verwalten (${escapeHtml(store.state.companyName)})</h3>
-          <div class="muted-note">Lege Mitarbeiterkonten mit Benutzername, Passwort, Rolle und Sichtbarkeitsrechten an.</div>
-        </div>
-        <button type="button" class="mini-icon-btn" data-modal-close aria-label="Schließen">${ICONS.close}</button>
-      </div>
-
-      <div class="modal-body" style="gap:14px">
-        ${errorMsg ? `<div class="auth-alert error">${escapeHtml(errorMsg)}</div>` : ''}
-
-        <!-- Create New User Form -->
+      bodyHtml = `
         <form id="admin-create-user-form" class="settings-section" style="gap:10px">
           <h4 class="settings-section-title">Neuen Benutzer anlegen</h4>
-          <div style="display:grid;grid-template-columns:1.2fr 1fr 1fr 1fr;gap:8px">
+          <div class="req-form-grid">
             <div class="form-field">
               <label class="form-label" for="nu-display">Name im Dienstplan</label>
               <input id="nu-display" class="field-input" style="height:30px" type="text" required placeholder="z. B. Max Mustermann" />
@@ -137,21 +166,20 @@ export function openAdminUsersModal(): void {
               <input id="nu-password" class="field-input" style="height:30px" type="password" required minlength="6" placeholder="mind. 6 Zeichen" />
             </div>
             <div class="form-field">
-              <label class="form-label" for="nu-job">Position / Abteilung</label>
+              <label class="form-label" for="nu-job">Position</label>
               <input id="nu-job" class="field-input" style="height:30px" type="text" placeholder="optional" />
             </div>
           </div>
 
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-              <select id="nu-role" class="select-macos" style="height:30px">
-                <option value="user">Rolle: Mitarbeiter</option>
-                <option value="admin">Rolle: Admin (Vollzugriff)</option>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <select id="nu-role" class="select-macos" style="height:30px;max-width:210px">
+                <option value="user">Rolle: Mitarbeiter (nur eigene Daten)</option>
+                <option value="teamlead">Rolle: Teamleitung (eigenes Team)</option>
+                <option value="admin">Rolle: Administrator (Vollzugriff)</option>
               </select>
-              <select id="nu-vis" class="select-macos" style="height:30px;max-width:250px">
-                <option value="team_masked">Sicht: Team (Krank als „Abwesend“)</option>
-                <option value="self_only">Sicht: Nur eigener Plan</option>
-                <option value="team_full">Sicht: Team komplett lesend</option>
+              <select id="nu-team" class="select-macos" style="height:30px;max-width:190px">
+                ${teamOptionsHtml(teams[0]?.id ?? null)}
               </select>
               <label class="checkbox-row" style="font-size:12px">
                 <input id="nu-can-edit" type="checkbox" checked />
@@ -166,16 +194,110 @@ export function openAdminUsersModal(): void {
           </div>
         </form>
 
-        <!-- Existing Users List -->
         <div class="settings-section" style="gap:8px">
-          <div style="display:flex;align-items:center;justify-content:space-between">
-            <h4 class="settings-section-title">Vorhandene Benutzerkonten (${users.length})</h4>
-            <span class="muted-note">Änderungen greifen sofort serverseitig.</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+            <h4 class="settings-section-title">Benutzerkonten (${users.length})</h4>
+            <span class="muted-note">RBAC-Regeln werden serverseitig bei jedem API-Aufruf durchgesetzt.</span>
           </div>
           <div style="display:flex;flex-direction:column;gap:6px;max-height:310px;overflow-y:auto">
             ${usersRowsHtml}
           </div>
         </div>
+      `;
+    } else if (activeTab === 'teams') {
+      const teamRowsHtml =
+        teams.length === 0
+          ? `<div class="muted-note" style="padding:12px 0">Noch keine Teams angelegt. Lege unten dein erstes Team an (z. B. „Team Nord“, „Praxis“, „IT“).</div>`
+          : teams
+              .map(
+                (t) => `
+              <div class="admin-user-row">
+                <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:180px">
+                  <input type="text" class="field-input" style="height:28px;max-width:260px" data-team-name-input="${t.id}" value="${escapeHtml(t.name)}" maxlength="60" />
+                  <span class="req-type-pill">${t.memberCount ?? 0} ${(t.memberCount ?? 0) === 1 ? 'Mitglied' : 'Mitglieder'}</span>
+                </div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-sm" data-save-team="${t.id}">Umbenennen</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-delete-team="${t.id}">Löschen</button>
+                </div>
+              </div>
+            `
+              )
+              .join('');
+
+      bodyHtml = `
+        <form id="admin-create-team-form" class="settings-section" style="gap:10px">
+          <h4 class="settings-section-title">Neues Team anlegen</h4>
+          <div class="muted-note">Teamleitungen (<code>teamlead</code>) sehen und verwalten ausschließlich Mitglieder ihres zugewiesenen Teams (inkl. Krankheitstage). Normale Mitarbeiter (<code>user</code>) sehen nach DSGVO Art. 5 immer nur sich selbst.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input id="new-team-name" class="field-input" style="flex:1;min-width:200px" type="text" required maxlength="60" placeholder="z. B. Team Nord, Verwaltung, Schicht A …" />
+            <button type="submit" class="btn btn-primary">${ICONS.plus}<span>Team erstellen</span></button>
+          </div>
+        </form>
+
+        <div class="settings-section" style="gap:8px">
+          <h4 class="settings-section-title">Vorhandene Teams (${teams.length})</h4>
+          <div style="display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto">
+            ${teamRowsHtml}
+          </div>
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="settings-section" style="gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <h4 class="settings-section-title">Aufbewahrungsfrist & Automatisches Löschkonzept (Art. 5, 17 DSGVO)</h4>
+            <button type="button" class="btn btn-sm" data-open-audit>${ICONS.history}<span>Audit-Log öffnen</span></button>
+          </div>
+          <div class="muted-note">
+            Dienstplan-Einträge und abgeschlossene Urlaubsanträge, die älter als die gewählte Frist sind, werden automatisch einmal täglich im Hintergrund bereinigt.
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <select id="gdpr-retention-select" class="select-macos" style="max-width:250px">
+              <option value="0" ${retentionMonths === 0 ? 'selected' : ''}>Keine automatische Löschung</option>
+              <option value="12" ${retentionMonths === 12 ? 'selected' : ''}>12 Monate (1 Jahr)</option>
+              <option value="24" ${retentionMonths === 24 ? 'selected' : ''}>24 Monate (2 Jahre)</option>
+              <option value="36" ${retentionMonths === 36 ? 'selected' : ''}>36 Monate (3 Jahre · Empfohlen)</option>
+              <option value="60" ${retentionMonths === 60 ? 'selected' : ''}>60 Monate (5 Jahre)</option>
+            </select>
+            <button type="button" class="btn btn-sm" data-save-retention>Frist speichern</button>
+            <button type="button" class="btn btn-sm btn-danger" data-run-cleanup ${retentionMonths <= 0 ? 'disabled' : ''}>Alte Daten jetzt bereinigen</button>
+          </div>
+        </div>
+
+        <form id="gdpr-privacy-form" class="settings-section" style="gap:10px">
+          <h4 class="settings-section-title">Datenschutzhinweis (sichtbar beim Login & im Profil)</h4>
+          <div class="form-field">
+            <label class="form-label" for="gdpr-contact">Verantwortlicher / Datenschutz-Ansprechpartner</label>
+            <input id="gdpr-contact" class="field-input" type="text" maxlength="200" placeholder="z. B. Musterbetrieb GmbH · datenschutz@firma.de" value="${escapeHtml(privacyContact)}" />
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="gdpr-notice">Hinweistext (Zweck, Rechtsgrundlage, Speicherdauer, Rechte)</label>
+            <textarea id="gdpr-notice" class="field-textarea" style="min-height:110px" maxlength="2000">${escapeHtml(privacyNotice)}</textarea>
+          </div>
+          <div class="btn-row" style="justify-content:flex-end">
+            <button type="submit" class="btn btn-primary btn-sm">Datenschutzhinweis speichern</button>
+          </div>
+        </form>
+      `;
+    }
+
+    sheet.innerHTML = `
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <h3>Verwaltung (${escapeHtml(store.state.companyName)})</h3>
+          <div class="segmented" role="tablist">
+            <button type="button" class="segmented-btn ${activeTab === 'users' ? 'active' : ''}" data-admin-tab="users">Benutzer & Rollen</button>
+            <button type="button" class="segmented-btn ${activeTab === 'teams' ? 'active' : ''}" data-admin-tab="teams">Teams (${teams.length})</button>
+            <button type="button" class="segmented-btn ${activeTab === 'gdpr' ? 'active' : ''}" data-admin-tab="gdpr">DSGVO & Datenschutz</button>
+          </div>
+        </div>
+        <button type="button" class="mini-icon-btn" data-modal-close aria-label="Schließen">${ICONS.close}</button>
+      </div>
+
+      <div class="modal-body" style="gap:14px">
+        ${errorMsg ? `<div class="auth-alert error">${escapeHtml(errorMsg)}</div>` : ''}
+        ${bodyHtml}
       </div>
 
       <div class="modal-footer">
@@ -187,7 +309,15 @@ export function openAdminUsersModal(): void {
       el.addEventListener('click', closeActiveModal)
     );
 
-    // Create User Handler
+    sheet.querySelectorAll<HTMLButtonElement>('[data-admin-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.adminTab as 'users' | 'teams' | 'gdpr';
+        errorMsg = '';
+        render();
+      });
+    });
+
+    // --- Tab 1: Users ---
     sheet.querySelector<HTMLFormElement>('#admin-create-user-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       errorMsg = '';
@@ -196,7 +326,8 @@ export function openAdminUsersModal(): void {
       const password = sheet.querySelector<HTMLInputElement>('#nu-password')!.value;
       const jobRole = sheet.querySelector<HTMLInputElement>('#nu-job')!.value.trim();
       const role = sheet.querySelector<HTMLSelectElement>('#nu-role')!.value as UserRole;
-      const visibility = sheet.querySelector<HTMLSelectElement>('#nu-vis')!.value as UserVisibility;
+      const teamRaw = sheet.querySelector<HTMLSelectElement>('#nu-team')!.value;
+      const teamId = teamRaw ? Number(teamRaw) : null;
       const canEditSelf = sheet.querySelector<HTMLInputElement>('#nu-can-edit')!.checked;
       const mustChangePassword = sheet.querySelector<HTMLInputElement>('#nu-must-change')!.checked;
 
@@ -207,13 +338,14 @@ export function openAdminUsersModal(): void {
           password,
           jobRole,
           role,
-          visibility,
+          teamId,
           canEditSelf,
           mustChangePassword,
         });
         users = res.users;
+        teams = res.teams;
         await store.refreshCloudSilent();
-        store.showToast(`Benutzer „${username}“ wurde angelegt`, 'success');
+        store.showToast(`Benutzer „${username}“ (${ROLE_LABELS[role]}) angelegt`, 'success');
         render();
       } catch (err) {
         errorMsg = err instanceof Error ? err.message : String(err);
@@ -221,13 +353,14 @@ export function openAdminUsersModal(): void {
       }
     });
 
-    // Role change
     sheet.querySelectorAll<HTMLSelectElement>('[data-user-role]').forEach((sel) => {
       sel.addEventListener('change', async () => {
         const id = Number(sel.dataset.userRole);
         try {
           const res = await cloudClient.updateUser(id, { role: sel.value as UserRole });
           users = res.users;
+          teams = res.teams;
+          await store.refreshCloudSilent();
           store.showToast('Rolle aktualisiert', 'success');
           render();
         } catch (err) {
@@ -237,14 +370,16 @@ export function openAdminUsersModal(): void {
       });
     });
 
-    // Visibility change
-    sheet.querySelectorAll<HTMLSelectElement>('[data-user-vis]').forEach((sel) => {
+    sheet.querySelectorAll<HTMLSelectElement>('[data-user-team]').forEach((sel) => {
       sel.addEventListener('change', async () => {
-        const id = Number(sel.dataset.userVis);
+        const id = Number(sel.dataset.userTeam);
+        const teamId = sel.value ? Number(sel.value) : null;
         try {
-          const res = await cloudClient.updateUser(id, { visibility: sel.value as UserVisibility });
+          const res = await cloudClient.updateUser(id, { teamId });
           users = res.users;
-          store.showToast('Sichtbarkeit aktualisiert', 'success');
+          teams = res.teams;
+          await store.refreshCloudSilent();
+          store.showToast('Team-Zugehörigkeit aktualisiert', 'success');
           render();
         } catch (err) {
           errorMsg = err instanceof Error ? err.message : String(err);
@@ -253,7 +388,6 @@ export function openAdminUsersModal(): void {
       });
     });
 
-    // Edit permission toggle
     sheet.querySelectorAll<HTMLInputElement>('[data-user-edit]').forEach((cb) => {
       cb.addEventListener('change', async () => {
         const id = Number(cb.dataset.userEdit);
@@ -269,7 +403,6 @@ export function openAdminUsersModal(): void {
       });
     });
 
-    // Toggle active/locked
     sheet.querySelectorAll<HTMLButtonElement>('[data-toggle-active]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = Number(btn.dataset.toggleActive);
@@ -287,18 +420,30 @@ export function openAdminUsersModal(): void {
       });
     });
 
-    // Reset password UI
     sheet.querySelectorAll<HTMLButtonElement>('[data-open-reset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = Number(btn.dataset.openReset);
+        eraseTargetId = null;
         resetTargetId = resetTargetId === id ? null : id;
         render();
       });
     });
 
-    sheet.querySelector('[data-cancel-reset]')?.addEventListener('click', () => {
-      resetTargetId = null;
-      render();
+    sheet.querySelectorAll<HTMLButtonElement>('[data-open-erase]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = Number(btn.dataset.openErase);
+        resetTargetId = null;
+        eraseTargetId = eraseTargetId === id ? null : id;
+        render();
+      });
+    });
+
+    sheet.querySelectorAll('[data-cancel-inline]').forEach((el) => {
+      el.addEventListener('click', () => {
+        resetTargetId = null;
+        eraseTargetId = null;
+        render();
+      });
     });
 
     sheet.querySelectorAll<HTMLButtonElement>('[data-confirm-reset]').forEach((btn) => {
@@ -323,20 +468,128 @@ export function openAdminUsersModal(): void {
       });
     });
 
-    // Delete user
-    sheet.querySelectorAll<HTMLButtonElement>('[data-delete-user]').forEach((btn) => {
+    sheet.querySelectorAll<HTMLButtonElement>('[data-gdpr-erase]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const id = Number(btn.dataset.deleteUser);
+        const id = Number(btn.dataset.gdprErase);
+        const mode = btn.dataset.mode === 'anonymize' ? 'anonymize' : 'delete';
         try {
-          const res = await cloudClient.deleteUser(id);
+          const res = await cloudClient.gdprEraseUser(id, mode);
           users = res.users;
-          store.showToast('Benutzerkonto gelöscht', 'info');
+          teams = res.teams;
+          eraseTargetId = null;
+          await store.refreshCloudSilent();
+          store.showToast(
+            mode === 'delete'
+              ? 'Benutzer inkl. aller Daten DSGVO-konform gelöscht'
+              : 'Benutzer DSGVO-konform anonymisiert',
+            'success'
+          );
           render();
         } catch (err) {
           errorMsg = err instanceof Error ? err.message : String(err);
           render();
         }
       });
+    });
+
+    // --- Tab 2: Teams ---
+    sheet.querySelector<HTMLFormElement>('#admin-create-team-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errorMsg = '';
+      const name = sheet.querySelector<HTMLInputElement>('#new-team-name')!.value.trim();
+      if (!name) return;
+      try {
+        teams = await cloudClient.createTeam(name);
+        await store.refreshCloudSilent();
+        store.showToast(`Team „${name}“ erstellt`, 'success');
+        render();
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : String(err);
+        render();
+      }
+    });
+
+    sheet.querySelectorAll<HTMLButtonElement>('[data-save-team]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.saveTeam);
+        const inp = sheet.querySelector<HTMLInputElement>(`[data-team-name-input="${id}"]`);
+        const name = inp?.value.trim() ?? '';
+        if (!name) return;
+        try {
+          teams = await cloudClient.updateTeam(id, name);
+          await store.refreshCloudSilent();
+          store.showToast('Team umbenannt', 'success');
+          render();
+        } catch (err) {
+          errorMsg = err instanceof Error ? err.message : String(err);
+          render();
+        }
+      });
+    });
+
+    sheet.querySelectorAll<HTMLButtonElement>('[data-delete-team]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.deleteTeam);
+        try {
+          teams = await cloudClient.deleteTeam(id);
+          await store.refreshCloudSilent();
+          store.showToast('Team gelöscht', 'info');
+          render();
+        } catch (err) {
+          errorMsg = err instanceof Error ? err.message : String(err);
+          render();
+        }
+      });
+    });
+
+    // --- Tab 3: DSGVO ---
+    sheet.querySelector('[data-open-audit]')?.addEventListener('click', () => {
+      openAuditLogModal();
+    });
+
+    sheet.querySelector('[data-save-retention]')?.addEventListener('click', async () => {
+      const val = sheet.querySelector<HTMLSelectElement>('#gdpr-retention-select')!.value;
+      try {
+        await cloudClient.setSetting('retention_months', val);
+        await store.refreshCloudSilent();
+        store.showToast('Aufbewahrungsfrist gespeichert', 'success');
+        render();
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : String(err);
+        render();
+      }
+    });
+
+    sheet.querySelector('[data-run-cleanup]')?.addEventListener('click', async () => {
+      const val = Number(sheet.querySelector<HTMLSelectElement>('#gdpr-retention-select')!.value);
+      if (!val || val <= 0) return;
+      try {
+        const res = await cloudClient.runGdprCleanup(val);
+        await store.refreshCloudSilent();
+        store.showToast(
+          `Bereinigung abgeschlossen (vor ${res.cutoffDate}): ${res.deletedEntries} Einträge & ${res.deletedRequests} Anträge gelöscht`,
+          'success'
+        );
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : String(err);
+        render();
+      }
+    });
+
+    sheet.querySelector<HTMLFormElement>('#gdpr-privacy-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const contact = sheet.querySelector<HTMLInputElement>('#gdpr-contact')!.value.trim();
+      const notice = sheet.querySelector<HTMLTextAreaElement>('#gdpr-notice')!.value.trim();
+      try {
+        await cloudClient.setSetting('privacy_contact', contact);
+        await cloudClient.setSetting('privacy_notice', notice);
+        await store.refreshCloudSilent();
+        store.showToast('Datenschutzhinweis aktualisiert', 'success');
+        render();
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : String(err);
+        render();
+      }
     });
   };
 
@@ -346,5 +599,5 @@ export function openAdminUsersModal(): void {
     if (e.target === overlay) closeActiveModal();
   });
 
-  void loadUsers();
+  void loadData();
 }

@@ -31,6 +31,8 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
   } = store.state;
   const isCompany = appMode === 'company';
   const isAdmin = store.isAdmin();
+  const isTeamlead = store.isTeamlead();
+  const canManageTeam = store.canManageTeamData();
   const canUndo = store.canUndo();
   const canRedo = store.canRedo();
   const header = document.createElement('header');
@@ -40,10 +42,18 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
   const yearOptions: number[] = [];
   for (let y = year - 5; y <= year + 5; y++) yearOptions.push(y);
 
+  const roleTag = isAdmin
+    ? ' · Admin'
+    : isTeamlead
+    ? ` · Teamleitung${cloudUser?.teamName ? ` (${cloudUser.teamName})` : ''}`
+    : cloudUser?.teamName
+    ? ` · ${cloudUser.teamName}`
+    : '';
+
   const modePillHtml = isCompany
-    ? `<button type="button" class="mode-pill company" data-action="settings" title="Angemeldet bei ${escapeHtml(companyName)} als ${escapeHtml(cloudUser?.username ?? '')} · Klicken für Konto & Moduswechsel">
+    ? `<button type="button" class="mode-pill company" data-action="settings" title="Angemeldet bei ${escapeHtml(companyName)} als ${escapeHtml(cloudUser?.username ?? '')}${escapeHtml(roleTag)} · Klicken für Profil, DSGVO-Export & Einstellungen">
         ${ICONS.cloud}
-        <span>${escapeHtml(cloudUser?.username ?? 'Betrieb')}${isAdmin ? ' · Admin' : ''}</span>
+        <span>${escapeHtml(cloudUser?.username ?? 'Betrieb')}${escapeHtml(roleTag)}</span>
       </button>`
     : `<button type="button" class="mode-pill private" data-action="switch-mode" title="Privater Offline-Modus (lokales SQLite) · Klicken zum Wechseln in den betrieblichen Modus">
         <span>Privat</span>
@@ -92,7 +102,7 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
               ${ICONS.inbox}
               <span class="btn-label">Anträge</span>
               ${
-                isAdmin && pendingLeaveRequestsCount > 0
+                canManageTeam && pendingLeaveRequestsCount > 0
                   ? `<span class="nav-count-badge">${pendingLeaveRequestsCount}</span>`
                   : ''
               }
@@ -321,7 +331,7 @@ export interface MobileNavCallbacks {
 export function renderMobileBottomNav(callbacks: MobileNavCallbacks): HTMLElement {
   const { viewMode, appMode, pendingLeaveRequestsCount } = store.state;
   const isCompany = appMode === 'company';
-  const isAdmin = store.isAdmin();
+  const canManageTeam = store.canManageTeamData();
 
   const nav = document.createElement('nav');
   nav.className = 'mobile-bottom-nav';
@@ -342,7 +352,7 @@ export function renderMobileBottomNav(callbacks: MobileNavCallbacks): HTMLElemen
             <span class="mobile-nav-icon-wrap">
               ${ICONS.inbox}
               ${
-                isAdmin && pendingLeaveRequestsCount > 0
+                canManageTeam && pendingLeaveRequestsCount > 0
                   ? `<span class="mobile-nav-badge">${pendingLeaveRequestsCount}</span>`
                   : ''
               }
