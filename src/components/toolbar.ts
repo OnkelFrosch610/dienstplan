@@ -9,6 +9,8 @@ export interface ToolbarCallbacks {
   onOpenSettings: () => void;
   onOpenCategories: () => void;
   onOpenAdminUsers: () => void;
+  onOpenRequests: () => void;
+  onOpenAuditLog: () => void;
   onOpenSearch: () => void;
 }
 
@@ -18,7 +20,15 @@ export interface BrushBarCallbacks {
 }
 
 export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
-  const { year, viewMode, federalState, appMode, cloudUser, companyName } = store.state;
+  const {
+    year,
+    viewMode,
+    federalState,
+    appMode,
+    cloudUser,
+    companyName,
+    pendingLeaveRequestsCount,
+  } = store.state;
   const isCompany = appMode === 'company';
   const isAdmin = store.isAdmin();
   const canUndo = store.canUndo();
@@ -77,8 +87,25 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
         <span class="search-kbd-hint">${document.documentElement.dataset.os === 'macos' ? '⌘K' : 'Strg+K'}</span>
       </button>
       ${
+        isCompany
+          ? `<button type="button" class="btn btn-requests" data-action="open-requests" title="Urlaubsanträge stellen & verwalten">
+              ${ICONS.inbox}
+              <span class="btn-label">Anträge</span>
+              ${
+                isAdmin && pendingLeaveRequestsCount > 0
+                  ? `<span class="nav-count-badge">${pendingLeaveRequestsCount}</span>`
+                  : ''
+              }
+            </button>`
+          : ''
+      }
+      ${
         isCompany && isAdmin
-          ? `<button type="button" class="btn" data-action="admin-users" title="Benutzerkonten & Mitarbeiterrechte verwalten">
+          ? `<button type="button" class="btn" data-action="admin-audit" title="Änderungshistorie (Audit-Log) anzeigen">
+              ${ICONS.history}
+              <span class="btn-label">Verlauf</span>
+            </button>
+            <button type="button" class="btn" data-action="admin-users" title="Benutzerkonten & Mitarbeiterrechte verwalten">
               ${ICONS.users}
               <span class="btn-label">Benutzer</span>
             </button>`
@@ -159,6 +186,12 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
   header
     .querySelector('[data-action="admin-users"]')
     ?.addEventListener('click', callbacks.onOpenAdminUsers);
+  header
+    .querySelector('[data-action="admin-audit"]')
+    ?.addEventListener('click', callbacks.onOpenAuditLog);
+  header
+    .querySelector('[data-action="open-requests"]')
+    ?.addEventListener('click', callbacks.onOpenRequests);
   header
     .querySelector('[data-action="open-search"]')
     ?.addEventListener('click', callbacks.onOpenSearch);
@@ -273,4 +306,73 @@ export function renderBrushBar(callbacks: BrushBarCallbacks): HTMLElement {
     ?.addEventListener('click', callbacks.onOpenCategories);
 
   return bar;
+}
+
+export interface MobileNavCallbacks {
+  onOpenRequests: () => void;
+  onOpenSearch: () => void;
+  onOpenSettings: () => void;
+}
+
+/**
+ * Native-feeling Bottom Tab Bar for Phones (<= 767px).
+ * Hidden on Tablets (>= 768px) and Desktops, where the top segmented toolbar is used.
+ */
+export function renderMobileBottomNav(callbacks: MobileNavCallbacks): HTMLElement {
+  const { viewMode, appMode, pendingLeaveRequestsCount } = store.state;
+  const isCompany = appMode === 'company';
+  const isAdmin = store.isAdmin();
+
+  const nav = document.createElement('nav');
+  nav.className = 'mobile-bottom-nav';
+  nav.setAttribute('aria-label', 'Hauptnavigation');
+
+  nav.innerHTML = `
+    <button type="button" class="mobile-nav-item ${viewMode === 'month' ? 'active' : ''}" data-mobile-view="month">
+      ${ICONS.calendar}
+      <span>Monat</span>
+    </button>
+    <button type="button" class="mobile-nav-item ${viewMode === 'year' ? 'active' : ''}" data-mobile-view="year">
+      ${ICONS.grid}
+      <span>Jahr</span>
+    </button>
+    ${
+      isCompany
+        ? `<button type="button" class="mobile-nav-item" data-mobile-action="requests">
+            <span class="mobile-nav-icon-wrap">
+              ${ICONS.inbox}
+              ${
+                isAdmin && pendingLeaveRequestsCount > 0
+                  ? `<span class="mobile-nav-badge">${pendingLeaveRequestsCount}</span>`
+                  : ''
+              }
+            </span>
+            <span>Anträge</span>
+          </button>`
+        : `<button type="button" class="mobile-nav-item" data-mobile-action="search">
+            ${ICONS.search}
+            <span>Suche</span>
+          </button>`
+    }
+    <button type="button" class="mobile-nav-item ${viewMode === 'stats' ? 'active' : ''}" data-mobile-view="stats">
+      ${ICONS.barChart}
+      <span>Statistik</span>
+    </button>
+    <button type="button" class="mobile-nav-item" data-mobile-action="settings">
+      ${ICONS.settings}
+      <span>Mehr</span>
+    </button>
+  `;
+
+  nav.querySelectorAll<HTMLButtonElement>('[data-mobile-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      store.setViewMode(btn.dataset.mobileView as ViewMode);
+    });
+  });
+
+  nav.querySelector('[data-mobile-action="requests"]')?.addEventListener('click', callbacks.onOpenRequests);
+  nav.querySelector('[data-mobile-action="search"]')?.addEventListener('click', callbacks.onOpenSearch);
+  nav.querySelector('[data-mobile-action="settings"]')?.addEventListener('click', callbacks.onOpenSettings);
+
+  return nav;
 }

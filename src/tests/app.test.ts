@@ -22,6 +22,7 @@ import {
 } from '../schoolHolidays';
 import type { Category, Entry, Person } from '../types';
 import {
+  computeDailyStaffing,
   computePersonVacationSummary,
   computeYearlyStats,
   findNextVacationBlock,
@@ -602,5 +603,44 @@ describe('School Holidays in PDF Export & Print View (v1.3.2)', () => {
         expect(pdf.base64.length).toBeGreaterThan(500);
       }
     }
+  });
+});
+
+describe('Daily Team Staffing Bar (Besetzungsleiste, v1.4.0)', () => {
+  it('computes present/absent counts, half-days, masked absences, and warning levels accurately', () => {
+    const catsWithMask: Category[] = [
+      ...sampleCategories,
+      { id: -1, name: 'Abwesend', shortCode: 'ABW', color: '#64748B', sortOrder: 99, isSystemMasked: true },
+    ];
+    const entries: Entry[] = [
+      // May 4: Alex = U (1.0), Anna = A (present), Max = none (present) -> 2/3 present (ok)
+      { id: 1, personId: 1, date: '2026-05-04', categoryId: 2, note: '', dayFraction: 1 },
+      { id: 2, personId: 2, date: '2026-05-04', categoryId: 1, note: '', dayFraction: 1 },
+      // May 5: Alex = U (1.0), Anna = ABW masked (1.0), Max = F half-day (0.5) -> 0.5/3 present (low)
+      { id: 3, personId: 1, date: '2026-05-05', categoryId: 2, note: '', dayFraction: 1 },
+      { id: 4, personId: 2, date: '2026-05-05', categoryId: -1, note: '', dayFraction: 1 },
+      { id: 5, personId: 3, date: '2026-05-05', categoryId: 5, note: '', dayFraction: 0.5 },
+      // May 6: All 3 absent -> 0/3 present (critical)
+      { id: 6, personId: 1, date: '2026-05-06', categoryId: 2, note: '', dayFraction: 1 },
+      { id: 7, personId: 2, date: '2026-05-06', categoryId: 3, note: '', dayFraction: 1 },
+      { id: 8, personId: 3, date: '2026-05-06', categoryId: 4, note: '', dayFraction: 1 },
+    ];
+
+    const daily = computeDailyStaffing(samplePeople, catsWithMask, entries, 2026, 5);
+    const may4 = daily.find((d) => d.day === 4)!;
+    const may5 = daily.find((d) => d.day === 5)!;
+    const may6 = daily.find((d) => d.day === 6)!;
+
+    expect(may4.presentCount).toBe(2);
+    expect(may4.absentCount).toBe(1);
+    expect(may4.level).toBe('ok');
+
+    expect(may5.presentCount).toBe(0.5);
+    expect(may5.absentCount).toBe(2.5);
+    expect(may5.level).toBe('low');
+
+    expect(may6.presentCount).toBe(0);
+    expect(may6.absentCount).toBe(3);
+    expect(may6.level).toBe('critical');
   });
 });

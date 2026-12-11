@@ -13,14 +13,14 @@ let cachedVersion: string | null = null;
 export async function getCurrentAppVersion(): Promise<string> {
   if (cachedVersion) return cachedVersion;
   if (!isTauriRuntime()) {
-    cachedVersion = '1.3.2';
+    cachedVersion = '1.4.0';
     return cachedVersion;
   }
   try {
     cachedVersion = await getVersion();
     return cachedVersion;
   } catch {
-    return '1.3.2';
+    return '1.4.0';
   }
 }
 

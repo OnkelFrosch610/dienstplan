@@ -2,24 +2,30 @@ import { generateSessionToken, hashPassword, hashSessionToken, verifyPassword } 
 import {
   computePrevYearRemaining,
   countActiveAdmins,
+  countPendingLeaveRequests,
   ensureSchema,
   getSettings,
   listAllCategories,
   listAllUsers,
+  listAuditLogs,
   listEntriesForYear,
   listEntriesInRange,
+  listLeaveRequests,
   listPeopleForUser,
   listVacationAllowances,
   mapUserRow,
   seedDefaultCategoriesIfEmpty,
   setSetting,
   upsertEntriesBatch,
+  writeAuditLog,
   type DbUserRow,
 } from './db';
 import {
   MASKED_ABSENCE_CATEGORY,
   type BatchEntryInput,
+  type Category,
   type CloudUser,
+  type LeaveRequestType,
   type SpecialLeaveStatus,
   type UserRole,
   type UserVisibility,
@@ -116,6 +122,20 @@ function parseYear(raw: string | null, fallback = new Date().getFullYear()): num
   const n = Number(raw);
   if (Number.isInteger(n) && n >= 2000 && n <= 2100) return n;
   return fallback;
+}
+
+function formatDateDeShort(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+}
+
+function findCategoryByCode(cats: Category[], codes: string[]): Category | undefined {
+  const upper = codes.map((c) => c.toUpperCase());
+  for (const code of upper) {
+    const found = cats.find((c) => c.shortCode.trim().toUpperCase() === code);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 function requireAdmin(user: CloudUser): Response | null {
@@ -312,11 +332,13 @@ async function handleApi(
       listPeopleForUser(db, user),
       listAllCategories(db),
     ]);
-    const [{ entries, includeMaskedCategory }, allowances, prevYearRemaining] = await Promise.all([
-      listEntriesForYear(db, year, user, allCats),
-      listVacationAllowances(db, year, user),
-      computePrevYearRemaining(db, year, user, allCats),
-    ]);
+    const [{ entries, includeMaskedCategory }, allowances, prevYearRemaining, pendingLeaveRequestsCount] =
+      await Promise.all([
+        listEntriesForYear(db, year, user, allCats),
+        listVacationAllowances(db, year, user),
+        computePrevYearRemaining(db, year, user, allCats),
+        user.role === 'admin' ? countPendingLeaveRequests(db) : Promise.resolve(0),
+      ]);
 
     const categories = includeMaskedCategory ? [...allCats, MASKED_ABSENCE_CATEGORY] : allCats;
 
@@ -329,6 +351,7 @@ async function handleApi(
       entries,
       allowances,
       prevYearRemaining,
+      pendingLeaveRequestsCount,
     });
   }
 
@@ -363,8 +386,9 @@ async function handleApi(
 
   if (method === 'POST' && path === '/api/entries/batch') {
     const body = await readJsonBody<{ items: BatchEntryInput[]; year: number }>(request);
+    const items = body.items ?? [];
     try {
-      await upsertEntriesBatch(db, body.items ?? [], user);
+      await upsertEntriesBatch(db, items, user);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.startsWith('FORBIDDEN:')) {
@@ -373,6 +397,25 @@ async function handleApi(
       return errJson(msg, 400);
     }
     const allCats = await listAllCategories(db);
+    if (items.length > 0) {
+      const first = items[0];
+      const sortedDates = [...items].map((i) => i.date).sort();
+      const rangeStr =
+        sortedDates.length === 1
+          ? formatDateDeShort(sortedDates[0])
+          : `${formatDateDeShort(sortedDates[0])} – ${formatDateDeShort(sortedDates[sortedDates.length - 1])}`;
+      const cat =
+        first.categoryId !== null ? allCats.find((c) => c.id === first.categoryId) : undefined;
+      const fracHint = first.dayFraction === 0.5 ? ' (½ Tag)' : '';
+      const summary = cat
+        ? `${items.length} ${items.length === 1 ? 'Tag' : 'Tage'} ${cat.name} (${cat.shortCode})${fracHint} eingetragen (${rangeStr})`
+        : `${items.length} ${items.length === 1 ? 'Tag' : 'Tage'} geleert (${rangeStr})`;
+      await writeAuditLog(db, user, 'entries.batch', summary, first.personId, null, {
+        count: items.length,
+        range: rangeStr,
+        categoryCode: cat?.shortCode ?? null,
+      });
+    }
     const { entries } = await listEntriesForYear(db, parseYear(String(body.year)), user, allCats);
     return json(entries);
   }
@@ -432,7 +475,340 @@ async function handleApi(
       .run();
 
     const updated = await listVacationAllowances(db, year, user);
+    await writeAuditLog(
+      db,
+      user,
+      'allowance.update',
+      `Urlaubskonto ${year} aktualisiert (${body.annualDays} + ${body.carryoverDays} Vorjahr, Sonderurlaub: ${status})`,
+      targetPersonId
+    );
     return json(updated);
+  }
+
+  // ---------- Leave Requests Workflow (Urlaubsanträge) ----------
+  if (path === '/api/leave-requests' && method === 'GET') {
+    const yearParam = url.searchParams.get('year');
+    const yearFilter = yearParam ? parseYear(yearParam) : undefined;
+    const requests = await listLeaveRequests(db, user, yearFilter);
+    return json(requests);
+  }
+
+  if (path === '/api/leave-requests' && method === 'POST') {
+    const body = await readJsonBody<{
+      personId?: number;
+      dates: string[];
+      requestType?: LeaveRequestType;
+      halfDay?: boolean;
+      note?: string;
+    }>(request);
+
+    const targetPersonId =
+      user.role === 'admin' && body.personId ? Number(body.personId) : user.personId;
+    if (!targetPersonId) {
+      return errJson('Deinem Konto ist noch keine Person im Dienstplan zugeordnet.', 400);
+    }
+    if (user.role !== 'admin' && targetPersonId !== user.personId) {
+      return errJson('Du kannst nur für dich selbst Urlaub beantragen.', 403);
+    }
+
+    const uniqueDates = Array.from(
+      new Set((body.dates ?? []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+    ).sort();
+    if (uniqueDates.length === 0) {
+      return errJson('Bitte wähle mindestens einen Werktag für den Antrag aus.', 400);
+    }
+    if (uniqueDates.length > 90) {
+      return errJson('Ein einzelner Antrag darf maximal 90 Tage umfassen.', 400);
+    }
+
+    const requestType: LeaveRequestType = body.requestType === 'SU' ? 'SU' : 'U';
+    const halfDay = Boolean(body.halfDay) && uniqueDates.length === 1;
+    const dayCount = halfDay ? 0.5 : uniqueDates.length;
+    const employeeNote = (body.note ?? '').trim().slice(0, 300);
+    const startDate = uniqueDates[0];
+    const endDate = uniqueDates[uniqueDates.length - 1];
+
+    const res = await db
+      .prepare(
+        `INSERT INTO leave_requests (person_id, requested_by_user_id, start_date, end_date, dates_json, day_count, request_type, half_day, status, employee_note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+      )
+      .bind(
+        targetPersonId,
+        user.id,
+        startDate,
+        endDate,
+        JSON.stringify(uniqueDates),
+        dayCount,
+        requestType,
+        halfDay ? 1 : 0,
+        employeeNote
+      )
+      .run();
+
+    // Mark requested dates tentatively in the roster (GU for Urlaub, SU for Sonderurlaub)
+    const allCats = await listAllCategories(db);
+    const pendingCat =
+      requestType === 'SU'
+        ? findCategoryByCode(allCats, ['SU'])
+        : findCategoryByCode(allCats, ['GU', 'U']);
+
+    if (pendingCat) {
+      const batchItems: BatchEntryInput[] = uniqueDates.map((d) => ({
+        personId: targetPersonId,
+        date: d,
+        categoryId: pendingCat.id,
+        dayFraction: halfDay ? 0.5 : 1,
+        ...(employeeNote ? { note: `Antrag: ${employeeNote}` } : {}),
+      }));
+      // Use acting admin-level write only for the user's own personId (already verified above)
+      await upsertEntriesBatch(
+        db,
+        batchItems,
+        user.role === 'admin' ? user : { ...user, canEditSelf: true }
+      );
+    }
+
+    const rangeLabel =
+      startDate === endDate
+        ? formatDateDeShort(startDate)
+        : `${formatDateDeShort(startDate)} – ${formatDateDeShort(endDate)}`;
+    await writeAuditLog(
+      db,
+      user,
+      'leave_request.create',
+      `${requestType === 'SU' ? 'Sonderurlaub' : 'Urlaub'} beantragt: ${rangeLabel} (${String(dayCount).replace('.', ',')} ${dayCount === 1 ? 'Tag' : 'Tage'})`,
+      targetPersonId,
+      null,
+      { requestId: Number(res.meta.last_row_id), requestType, dayCount }
+    );
+
+    const requests = await listLeaveRequests(db, user);
+    return json({ id: Number(res.meta.last_row_id), requests }, 201);
+  }
+
+  const leaveDecideMatch = path.match(/^\/api\/leave-requests\/(\d+)\/decide$/);
+  if (leaveDecideMatch && method === 'POST') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
+    const reqId = Number(leaveDecideMatch[1]);
+    const body = await readJsonBody<{ decision: 'approved' | 'rejected'; adminNote?: string }>(
+      request
+    );
+    if (body.decision !== 'approved' && body.decision !== 'rejected') {
+      return errJson('Entscheidung muss "approved" oder "rejected" sein.', 400);
+    }
+
+    const row = await db
+      .prepare(
+        'SELECT id, person_id, start_date, end_date, dates_json, day_count, request_type, half_day, status FROM leave_requests WHERE id = ?'
+      )
+      .bind(reqId)
+      .first<{
+        id: number;
+        person_id: number;
+        start_date: string;
+        end_date: string;
+        dates_json: string;
+        day_count: number;
+        request_type: string;
+        half_day: number;
+        status: string;
+      }>();
+
+    if (!row) return errJson('Antrag nicht gefunden.', 404);
+    if (row.status !== 'pending') {
+      return errJson('Dieser Antrag wurde bereits bearbeitet.', 409);
+    }
+
+    const adminNote = (body.adminNote ?? '').trim().slice(0, 300);
+    let dates: string[] = [];
+    try {
+      const parsed = JSON.parse(row.dates_json);
+      if (Array.isArray(parsed)) dates = parsed.filter((d): d is string => typeof d === 'string');
+    } catch {
+      dates = [];
+    }
+
+    await db
+      .prepare(
+        `UPDATE leave_requests
+         SET status = ?, admin_note = ?, decided_by_user_id = ?, decided_at = datetime('now')
+         WHERE id = ?`
+      )
+      .bind(body.decision, adminNote, user.id, reqId)
+      .run();
+
+    const allCats = await listAllCategories(db);
+    const personId = Number(row.person_id);
+    const halfDay = Number(row.half_day) === 1;
+
+    if (body.decision === 'approved') {
+      const approvedCat =
+        row.request_type === 'SU'
+          ? findCategoryByCode(allCats, ['SU'])
+          : findCategoryByCode(allCats, ['U', 'GU']);
+      if (approvedCat && dates.length > 0) {
+        await upsertEntriesBatch(
+          db,
+          dates.map((d) => ({
+            personId,
+            date: d,
+            categoryId: approvedCat.id,
+            dayFraction: halfDay ? 0.5 : 1,
+          })),
+          user
+        );
+      }
+      if (row.request_type === 'SU' && dates.length > 0) {
+        const y = Number(dates[0].slice(0, 4));
+        await db
+          .prepare(
+            `INSERT INTO vacation_allowances (person_id, year, annual_days, carryover_days, special_leave_status, special_leave_note)
+             VALUES (?, ?, 30.0, 0.0, 'approved', ?)
+             ON CONFLICT(person_id, year) DO UPDATE SET special_leave_status = 'approved'`
+          )
+          .bind(personId, y, adminNote)
+          .run();
+      }
+    } else {
+      // Rejected: remove tentative GU/SU entries on those dates if still tentative
+      const tentativeIds = new Set(
+        allCats
+          .filter((c) => {
+            const code = c.shortCode.trim().toUpperCase();
+            return row.request_type === 'SU' ? code === 'SU' : code === 'GU';
+          })
+          .map((c) => c.id)
+      );
+      if (tentativeIds.size > 0 && dates.length > 0) {
+        const clearItems: BatchEntryInput[] = [];
+        for (const d of dates) {
+          const ex = await db
+            .prepare('SELECT category_id FROM entries WHERE person_id = ? AND date = ?')
+            .bind(personId, d)
+            .first<{ category_id: number | null }>();
+          if (ex && ex.category_id !== null && tentativeIds.has(Number(ex.category_id))) {
+            clearItems.push({ personId, date: d, categoryId: null, note: '' });
+          }
+        }
+        if (clearItems.length > 0) {
+          await upsertEntriesBatch(db, clearItems, user);
+        }
+      }
+    }
+
+    const rangeLabel =
+      row.start_date === row.end_date
+        ? formatDateDeShort(row.start_date)
+        : `${formatDateDeShort(row.start_date)} – ${formatDateDeShort(row.end_date)}`;
+    await writeAuditLog(
+      db,
+      user,
+      body.decision === 'approved' ? 'leave_request.approve' : 'leave_request.reject',
+      `Antrag #${reqId} (${rangeLabel}) ${body.decision === 'approved' ? 'genehmigt' : 'abgelehnt'}${adminNote ? ` – „${adminNote}“` : ''}`,
+      personId,
+      null,
+      { requestId: reqId, decision: body.decision }
+    );
+
+    const requests = await listLeaveRequests(db, user);
+    return json({ ok: true, requests });
+  }
+
+  const leaveCancelMatch = path.match(/^\/api\/leave-requests\/(\d+)\/cancel$/);
+  if (leaveCancelMatch && method === 'POST') {
+    const reqId = Number(leaveCancelMatch[1]);
+    const row = await db
+      .prepare(
+        'SELECT id, person_id, requested_by_user_id, start_date, end_date, dates_json, request_type, status FROM leave_requests WHERE id = ?'
+      )
+      .bind(reqId)
+      .first<{
+        id: number;
+        person_id: number;
+        requested_by_user_id: number;
+        start_date: string;
+        end_date: string;
+        dates_json: string;
+        request_type: string;
+        status: string;
+      }>();
+
+    if (!row) return errJson('Antrag nicht gefunden.', 404);
+    if (user.role !== 'admin' && Number(row.person_id) !== user.personId) {
+      return errJson('Du darfst nur deine eigenen Anträge zurückziehen.', 403);
+    }
+    if (row.status !== 'pending') {
+      return errJson('Nur offene Anträge können zurückgezogen werden.', 409);
+    }
+
+    await db
+      .prepare("UPDATE leave_requests SET status = 'cancelled', decided_at = datetime('now') WHERE id = ?")
+      .bind(reqId)
+      .run();
+
+    let dates: string[] = [];
+    try {
+      const parsed = JSON.parse(row.dates_json);
+      if (Array.isArray(parsed)) dates = parsed.filter((d): d is string => typeof d === 'string');
+    } catch {
+      dates = [];
+    }
+
+    const allCats = await listAllCategories(db);
+    const tentativeIds = new Set(
+      allCats
+        .filter((c) => {
+          const code = c.shortCode.trim().toUpperCase();
+          return row.request_type === 'SU' ? code === 'SU' : code === 'GU';
+        })
+        .map((c) => c.id)
+    );
+    const personId = Number(row.person_id);
+    const clearItems: BatchEntryInput[] = [];
+    for (const d of dates) {
+      const ex = await db
+        .prepare('SELECT category_id FROM entries WHERE person_id = ? AND date = ?')
+        .bind(personId, d)
+        .first<{ category_id: number | null }>();
+      if (ex && ex.category_id !== null && tentativeIds.has(Number(ex.category_id))) {
+        clearItems.push({ personId, date: d, categoryId: null, note: '' });
+      }
+    }
+    if (clearItems.length > 0) {
+      await upsertEntriesBatch(
+        db,
+        clearItems,
+        user.role === 'admin' ? user : { ...user, canEditSelf: true }
+      );
+    }
+
+    await writeAuditLog(
+      db,
+      user,
+      'leave_request.cancel',
+      `Offener Antrag #${reqId} (${formatDateDeShort(row.start_date)} – ${formatDateDeShort(row.end_date)}) zurückgezogen`,
+      personId
+    );
+
+    const requests = await listLeaveRequests(db, user);
+    return json({ ok: true, requests });
+  }
+
+  // ---------- Admin Audit Log ----------
+  if (path === '/api/admin/audit-logs' && method === 'GET') {
+    const denied = requireAdmin(user);
+    if (denied) return denied;
+    const limit = Number(url.searchParams.get('limit') ?? '150');
+    const personIdRaw = url.searchParams.get('personId');
+    const personId =
+      personIdRaw && /^\d+$/.test(personIdRaw) ? Number(personIdRaw) : null;
+    const logs = await listAuditLogs(db, {
+      limit: Number.isFinite(limit) ? limit : 150,
+      personId,
+    });
+    return json(logs);
   }
 
   // ---------- Settings (Admin only for shared company settings) ----------
@@ -658,29 +1034,36 @@ async function handleApi(
     }
 
     const passwordHash = await hashPassword(password);
-    await db
-      .prepare(
-        `INSERT INTO users (username, password_hash, role, person_id, visibility, can_edit_self, must_change_password, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
-      )
-      .bind(
-        username,
-        passwordHash,
-        role,
-        linkedPersonId,
-        visibility,
-        body.canEditSelf !== false ? 1 : 0,
-        body.mustChangePassword !== false ? 1 : 0
-      )
-      .run();
+      await db
+        .prepare(
+          'INSERT INTO users (username, password_hash, role, person_id, visibility, can_edit_self, must_change_password, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)'
+        )
+        .bind(
+          username,
+          passwordHash,
+          role,
+          linkedPersonId,
+          visibility,
+          body.canEditSelf !== false ? 1 : 0,
+          body.mustChangePassword !== false ? 1 : 0
+        )
+        .run();
 
-    return json(
-      {
-        users: await listAllUsers(db),
-        people: await listPeopleForUser(db, user),
-      },
-      201
-    );
+      await writeAuditLog(
+        db,
+        user,
+        'user.create',
+        `Benutzerkonto @${username} (${role === 'admin' ? 'Admin' : 'Mitarbeiter'}) angelegt`,
+        linkedPersonId
+      );
+
+      return json(
+        {
+          users: await listAllUsers(db),
+          people: await listPeopleForUser(db, user),
+        },
+        201
+      );
   }
 
   const adminUserMatch = path.match(/^\/api\/admin\/users\/(\d+)$/);
@@ -739,6 +1122,14 @@ async function handleApi(
     if (nextActive === 0) {
       await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetId).run();
     }
+
+    await writeAuditLog(
+      db,
+      user,
+      'user.update',
+      `Benutzer #${targetId} aktualisiert (Rolle: ${nextRole}, Sichtbarkeit: ${nextVisibility}, Aktiv: ${nextActive === 1 ? 'Ja' : 'Nein'})`,
+      nextPersonId
+    );
 
     return json({ users: await listAllUsers(db) });
   }

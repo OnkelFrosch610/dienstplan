@@ -1,10 +1,13 @@
 import { getSavedCloudServerUrl, getSavedCloudToken, normalizeServerUrl } from './cloudConfig';
 import type {
+  AuditLogEntry,
   BatchEntryInput,
   Category,
   CloudBootstrapPayload,
   CloudUser,
   Entry,
+  LeaveRequest,
+  LeaveRequestType,
   Person,
   SpecialLeaveStatus,
   UserRole,
@@ -300,5 +303,52 @@ export const cloudClient = {
 
   deleteUser(id: number): Promise<{ users: CloudUser[] }> {
     return requestJson(`/api/admin/users/${id}`, { method: 'DELETE' });
+  },
+
+  // Leave Requests Workflow (v1.4.0)
+  listLeaveRequests(year?: number): Promise<LeaveRequest[]> {
+    const q = year ? `?year=${encodeURIComponent(String(year))}` : '';
+    return requestJson(`/api/leave-requests${q}`);
+  },
+
+  createLeaveRequest(payload: {
+    personId?: number;
+    dates: string[];
+    requestType: LeaveRequestType;
+    halfDay?: boolean;
+    note?: string;
+  }): Promise<{ id: number; requests: LeaveRequest[] }> {
+    return requestJson('/api/leave-requests', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  decideLeaveRequest(
+    id: number,
+    decision: 'approved' | 'rejected',
+    adminNote = ''
+  ): Promise<{ ok: boolean; requests: LeaveRequest[] }> {
+    return requestJson(`/api/leave-requests/${id}/decide`, {
+      method: 'POST',
+      body: { decision, adminNote },
+    });
+  },
+
+  cancelLeaveRequest(id: number): Promise<{ ok: boolean; requests: LeaveRequest[] }> {
+    return requestJson(`/api/leave-requests/${id}/cancel`, {
+      method: 'POST',
+    });
+  },
+
+  // Admin Audit Log (v1.4.0)
+  listAuditLogs(options: { limit?: number; personId?: number | null } = {}): Promise<AuditLogEntry[]> {
+    const params = new URLSearchParams();
+    if (options.limit) params.set('limit', String(options.limit));
+    if (options.personId !== null && options.personId !== undefined) {
+      params.set('personId', String(options.personId));
+    }
+    const qs = params.toString();
+    return requestJson(`/api/admin/audit-logs${qs ? `?${qs}` : ''}`);
   },
 };

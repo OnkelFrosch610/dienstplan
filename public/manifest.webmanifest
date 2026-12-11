@@ -1,0 +1,26 @@
+{
+  "name": "Dienstplan",
+  "short_name": "Dienstplan",
+  "description": "Team- und persönlicher Dienstplan, Urlaubskonto, Urlaubsanträge, Feiertage & Schulferien",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f172a",
+  "theme_color": "#007AFF",
+  "lang": "de",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

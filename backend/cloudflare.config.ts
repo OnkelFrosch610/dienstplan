@@ -11,6 +11,10 @@ export default defineConfig({
       logs: { enabled: true, headSamplingRate: 1 },
       traces: { enabled: true, headSamplingRate: 0.1 },
     },
+    assets: {
+      notFoundHandling: 'single-page-application',
+      runWorkerFirst: ['/api/*'],
+    },
     env: {
       APP_ENV: bindings.text('production'),
       DB: bindings.d1({

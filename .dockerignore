@@ -1,0 +1,10 @@
+node_modules
+backend/node_modules
+backend/.cloudflare
+backend/dist
+dist
+src-tauri
+.git
+.env*
+*.sqlite
+*.sqlite-*

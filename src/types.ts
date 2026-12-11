@@ -45,9 +45,43 @@ export interface CloudBootstrapPayload {
   entries: Entry[];
   allowances: VacationAllowance[];
   prevYearRemaining: Record<number, number>;
+  pendingLeaveRequestsCount?: number;
 }
 
 export type SpecialLeaveStatus = 'pending' | 'approved' | 'rejected';
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export type LeaveRequestType = 'U' | 'SU';
+
+export interface LeaveRequest {
+  id: number;
+  personId: number;
+  personName: string;
+  requestedByUserId: number;
+  requestedByUsername: string;
+  startDate: string;
+  endDate: string;
+  dates: string[];
+  dayCount: number;
+  requestType: LeaveRequestType;
+  halfDay: boolean;
+  status: LeaveRequestStatus;
+  employeeNote: string;
+  adminNote: string;
+  decidedByUsername: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  actorUserId: number | null;
+  actorUsername: string;
+  action: string;
+  targetPersonId: number | null;
+  targetPersonName: string | null;
+  summary: string;
+  createdAt: string;
+}
 
 export interface Person {
   id: number;

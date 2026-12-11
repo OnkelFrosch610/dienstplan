@@ -2,8 +2,10 @@ services:
   dienstplan-server:
     # Vorgebautes Multi-Arch-Image (linux/amd64 & linux/arm64 – z. B. Server, Synology NAS, Raspberry Pi)
     image: ghcr.io/onkelfrosch610/dienstplan-server:latest
-    # Alternativ lokal aus dem Repo bauen (dafür diese Zeile einkommentieren):
-    # build: ./backend
+    # Alternativ lokal aus dem Repo bauen (dafür diese Zeilen einkommentieren):
+    # build:
+    #   context: .
+    #   dockerfile: ./backend/Dockerfile
     container_name: dienstplan-server
     restart: unless-stopped
     ports:

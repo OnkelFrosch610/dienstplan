@@ -34,13 +34,30 @@ export function normalizeServerUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
+export function getBrowserOriginServerUrl(): string {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      !('__TAURI_INTERNALS__' in window) &&
+      (window.location.protocol === 'https:' || window.location.protocol === 'http:') &&
+      window.location.origin &&
+      window.location.origin !== 'null'
+    ) {
+      return normalizeServerUrl(window.location.origin);
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
 export function getSavedCloudServerUrl(): string {
   try {
     const val = localStorage.getItem(KEY_SERVER_URL);
     if (val && val.trim().length > 0) return normalizeServerUrl(val);
-    return DEFAULT_CLOUD_SERVER_URL;
+    return DEFAULT_CLOUD_SERVER_URL || getBrowserOriginServerUrl();
   } catch {
-    return DEFAULT_CLOUD_SERVER_URL;
+    return DEFAULT_CLOUD_SERVER_URL || getBrowserOriginServerUrl();
   }
 }
 

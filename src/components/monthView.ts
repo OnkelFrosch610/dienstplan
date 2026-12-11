@@ -14,6 +14,7 @@ import {
   MONTH_NAMES_DE,
   MONTH_SHORT_DE,
   WEEKDAY_SHORT_DE,
+  computeDailyStaffing,
   computePersonVacationSummary,
   computeYearlyStats,
   daysInMonth,
@@ -327,6 +328,53 @@ export function renderMonthView(callbacks: MonthViewCallbacks): HTMLElement {
       ? footerParts.join('')
       : `<span>Keine Feiertage oder Schulferien im ${MONTH_NAMES_DE[month - 1]} ${year} (${escapeHtml(getFederalStateName(federalState))})</span>`;
 
+  const staffingRowHtml =
+    people.length >= 2
+      ? (() => {
+          const daily = computeDailyStaffing(people, categories, entries, year, month);
+          let lowCount = 0;
+          const cells = daily
+            .map((info) => {
+              const wknd = isWeekend(year, month, info.day);
+              const hol = holidaysMap.has(info.iso);
+              if (wknd || hol) {
+                return `<td class="staffing-cell muted" title="${hol ? 'Gesetzlicher Feiertag' : 'Wochenende'}">–</td>`;
+              }
+              if (info.level !== 'ok') lowCount += 1;
+              const tip = [
+                `${formatGermanShortDate(info.iso)}${year} · Besetzung: ${formatDaysDe(info.presentCount)} von ${info.totalPeople} anwesend`,
+                info.absentCount > 0
+                  ? `Abwesend (${formatDaysDe(info.absentCount)}): ${info.absentDetails.join(', ')}`
+                  : 'Volle Besetzung – niemand abwesend',
+              ].join('\n');
+              return `<td class="staffing-cell level-${info.level}" title="${escapeHtml(tip)}">
+                <span>${formatDaysDe(info.presentCount)}</span>
+              </td>`;
+            })
+            .join('');
+          return `
+            <tfoot>
+              <tr class="staffing-row">
+                <td class="col-sticky staffing-sticky">
+                  <div class="staffing-label">
+                    <span>Besetzung</span>
+                    <span class="staffing-sub">von ${people.length}</span>
+                  </div>
+                </td>
+                ${cells}
+                <td class="col-summary staffing-summary">
+                  ${
+                    lowCount > 0
+                      ? `<span class="staffing-warn-pill" title="${lowCount} ${lowCount === 1 ? 'Werktag' : 'Werktage'} mit unter 50 % Besetzung">${lowCount} Engp.</span>`
+                      : `<span style="font-size:10.5px;color:#059669;font-weight:650">OK ✓</span>`
+                  }
+                </td>
+              </tr>
+            </tfoot>
+          `;
+        })()
+      : '';
+
   card.innerHTML = `
     <div class="grid-scroll">
       <table class="roster-table">
@@ -352,6 +400,7 @@ export function renderMonthView(callbacks: MonthViewCallbacks): HTMLElement {
           </tr>
         </thead>
         <tbody>${bodyRowsHtml}</tbody>
+        ${staffingRowHtml}
       </table>
     </div>
     <div class="calendar-footer">

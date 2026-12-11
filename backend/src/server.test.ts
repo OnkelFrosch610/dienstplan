@@ -177,5 +177,60 @@ describe('End-to-End Self-Hosted & Auto-Schema Flow (Worker + SQLite Adapter)', 
       (e) => e.personId === erikaUser.personId && e.date === '2026-07-08'
     );
     expect(savedHalf?.dayFraction).toBe(0.5);
+
+    // 8. Leave Request Workflow (v1.4.0): Employee requests vacation -> GU painted -> Admin approves -> U painted
+    const createReq = await reqJson(env, '/api/leave-requests', {
+      method: 'POST',
+      token: empToken,
+      body: {
+        dates: ['2026-08-10', '2026-08-11'],
+        requestType: 'U',
+        note: 'Sommerurlaub Ostsee',
+      },
+    });
+    expect(createReq.status).toBe(201);
+    const createdReqId = (createReq.data as { id: number }).id;
+
+    // Pending request automatically paints GU in the roster
+    const entriesAfterReq = await reqJson(env, '/api/entries?year=2026', { token: adminToken });
+    const guCat = adminBoot.data.categories.find((c) => c.shortCode === 'GU')!;
+    expect(guCat).toBeDefined();
+    const pendingEntries = (entriesAfterReq.data as Array<{ personId: number; date: string; categoryId: number }>).filter(
+      (e) => e.personId === erikaUser.personId && (e.date === '2026-08-10' || e.date === '2026-08-11')
+    );
+    expect(pendingEntries).toHaveLength(2);
+    expect(pendingEntries.every((e) => e.categoryId === guCat.id)).toBe(true);
+
+    // Employee CANNOT approve own request (403)
+    const empDecide = await reqJson(env, `/api/leave-requests/${createdReqId}/decide`, {
+      method: 'POST',
+      token: empToken,
+      body: { decision: 'approved' },
+    });
+    expect(empDecide.status).toBe(403);
+
+    // Admin approves request -> GU converted to confirmed U
+    const adminApprove = await reqJson(env, `/api/leave-requests/${createdReqId}/decide`, {
+      method: 'POST',
+      token: adminToken,
+      body: { decision: 'approved', adminNote: 'Viel Spaß!' },
+    });
+    expect(adminApprove.status).toBe(200);
+
+    const entriesAfterApprove = await reqJson(env, '/api/entries?year=2026', { token: adminToken });
+    const approvedEntries = (entriesAfterApprove.data as Array<{ personId: number; date: string; categoryId: number }>).filter(
+      (e) => e.personId === erikaUser.personId && (e.date === '2026-08-10' || e.date === '2026-08-11')
+    );
+    expect(approvedEntries.every((e) => e.categoryId === urlaubCat.id)).toBe(true);
+
+    // 9. Audit Log (v1.4.0): Forbidden for Employee, visible for Admin with real actions
+    const empAudit = await reqJson(env, '/api/admin/audit-logs', { token: empToken });
+    expect(empAudit.status).toBe(403);
+
+    const adminAudit = await reqJson(env, '/api/admin/audit-logs?limit=50', { token: adminToken });
+    expect(adminAudit.status).toBe(200);
+    const logs = adminAudit.data as Array<{ action: string; summary: string }>;
+    expect(logs.some((l) => l.action === 'leave_request.create')).toBe(true);
+    expect(logs.some((l) => l.action === 'leave_request.approve')).toBe(true);
   });
 });

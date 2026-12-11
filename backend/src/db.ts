@@ -1,9 +1,13 @@
 import {
   MASKED_ABSENCE_CATEGORY,
+  type AuditLogEntry,
   type BatchEntryInput,
   type Category,
   type CloudUser,
   type Entry,
+  type LeaveRequest,
+  type LeaveRequestStatus,
+  type LeaveRequestType,
   type Person,
   type SpecialLeaveStatus,
   type UserRole,
@@ -74,6 +78,38 @@ export const SCHEMA_STATEMENTS: string[] = [
     special_leave_note TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (person_id, year)
   )`,
+  `CREATE TABLE IF NOT EXISTS leave_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    requested_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    dates_json TEXT NOT NULL DEFAULT '[]',
+    day_count REAL NOT NULL DEFAULT 1.0,
+    request_type TEXT NOT NULL DEFAULT 'U' CHECK (request_type IN ('U', 'SU')),
+    half_day INTEGER NOT NULL DEFAULT 0 CHECK (half_day IN (0, 1)),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
+    employee_note TEXT NOT NULL DEFAULT '',
+    admin_note TEXT NOT NULL DEFAULT '',
+    decided_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    decided_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_leave_requests_status ON leave_requests(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_leave_requests_person ON leave_requests(person_id, start_date)`,
+  `CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    actor_username TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_person_id INTEGER REFERENCES people(id) ON DELETE SET NULL,
+    target_person_name TEXT,
+    summary TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_logs_person ON audit_logs(target_person_id)`,
 ];
 
 export function normalizeDayFraction(val: unknown): number {
@@ -523,5 +559,192 @@ export async function countActiveAdmins(db: D1Database, excludeUserId?: number):
     : await db
         .prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'admin' AND is_active = 1")
         .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
+export async function writeAuditLog(
+  db: D1Database,
+  actor: { id: number | null; username: string },
+  action: string,
+  summary: string,
+  targetPersonId: number | null = null,
+  targetPersonName: string | null = null,
+  details: Record<string, unknown> = {}
+): Promise<void> {
+  try {
+    let resolvedName = targetPersonName;
+    if (targetPersonId !== null && !resolvedName) {
+      const pRow = await db
+        .prepare('SELECT name FROM people WHERE id = ?')
+        .bind(targetPersonId)
+        .first<{ name: string }>();
+      resolvedName = pRow?.name ?? null;
+    }
+    await db
+      .prepare(
+        `INSERT INTO audit_logs (actor_user_id, actor_username, action, target_person_id, target_person_name, summary, details_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        actor.id,
+        actor.username,
+        action,
+        targetPersonId,
+        resolvedName,
+        summary.slice(0, 400),
+        JSON.stringify(details).slice(0, 2000)
+      )
+      .run();
+  } catch (err) {
+    // Never block primary operation if audit write hits a transient issue
+    console.error(JSON.stringify({ message: 'audit_log_write_failed', error: String(err) }));
+  }
+}
+
+export async function listAuditLogs(
+  db: D1Database,
+  options: { limit?: number; personId?: number | null } = {}
+): Promise<AuditLogEntry[]> {
+  const limit = Math.max(1, Math.min(300, Math.round(options.limit ?? 150)));
+  const sql =
+    options.personId !== null && options.personId !== undefined
+      ? `SELECT id, actor_user_id, actor_username, action, target_person_id, target_person_name, summary, created_at
+         FROM audit_logs
+         WHERE target_person_id = ?
+         ORDER BY id DESC
+         LIMIT ?`
+      : `SELECT id, actor_user_id, actor_username, action, target_person_id, target_person_name, summary, created_at
+         FROM audit_logs
+         ORDER BY id DESC
+         LIMIT ?`;
+
+  const stmt =
+    options.personId !== null && options.personId !== undefined
+      ? db.prepare(sql).bind(options.personId, limit)
+      : db.prepare(sql).bind(limit);
+
+  const { results } = await stmt.all<{
+    id: number;
+    actor_user_id: number | null;
+    actor_username: string;
+    action: string;
+    target_person_id: number | null;
+    target_person_name: string | null;
+    summary: string;
+    created_at: string;
+  }>();
+
+  return (results ?? []).map((r) => ({
+    id: Number(r.id),
+    actorUserId: r.actor_user_id !== null ? Number(r.actor_user_id) : null,
+    actorUsername: r.actor_username,
+    action: r.action,
+    targetPersonId: r.target_person_id !== null ? Number(r.target_person_id) : null,
+    targetPersonName: r.target_person_name ?? null,
+    summary: r.summary,
+    createdAt: r.created_at,
+  }));
+}
+
+interface DbLeaveRequestRow {
+  id: number;
+  person_id: number;
+  person_name: string;
+  requested_by_user_id: number;
+  requested_by_username: string;
+  start_date: string;
+  end_date: string;
+  dates_json: string;
+  day_count: number;
+  request_type: string;
+  half_day: number;
+  status: string;
+  employee_note: string;
+  admin_note: string;
+  decided_by_username: string | null;
+  decided_at: string | null;
+  created_at: string;
+}
+
+function mapLeaveRequestRow(r: DbLeaveRequestRow): LeaveRequest {
+  let dates: string[] = [];
+  try {
+    const parsed = JSON.parse(r.dates_json);
+    if (Array.isArray(parsed)) {
+      dates = parsed.filter((d): d is string => typeof d === 'string');
+    }
+  } catch {
+    dates = [];
+  }
+  const status: LeaveRequestStatus =
+    r.status === 'approved' || r.status === 'rejected' || r.status === 'cancelled'
+      ? r.status
+      : 'pending';
+  const requestType: LeaveRequestType = r.request_type === 'SU' ? 'SU' : 'U';
+
+  return {
+    id: Number(r.id),
+    personId: Number(r.person_id),
+    personName: r.person_name ?? 'Mitarbeiter',
+    requestedByUserId: Number(r.requested_by_user_id),
+    requestedByUsername: r.requested_by_username ?? '',
+    startDate: r.start_date,
+    endDate: r.end_date,
+    dates,
+    dayCount: Math.round(Number(r.day_count) * 100) / 100,
+    requestType,
+    halfDay: Number(r.half_day) === 1,
+    status,
+    employeeNote: r.employee_note ?? '',
+    adminNote: r.admin_note ?? '',
+    decidedByUsername: r.decided_by_username ?? null,
+    decidedAt: r.decided_at ?? null,
+    createdAt: r.created_at,
+  };
+}
+
+export async function listLeaveRequests(
+  db: D1Database,
+  user: CloudUser,
+  year?: number
+): Promise<LeaveRequest[]> {
+  const baseSql = `
+    SELECT lr.id, lr.person_id, COALESCE(p.name, 'Mitarbeiter') as person_name,
+           lr.requested_by_user_id, COALESCE(ru.username, '') as requested_by_username,
+           lr.start_date, lr.end_date, lr.dates_json, lr.day_count, lr.request_type,
+           lr.half_day, lr.status, lr.employee_note, lr.admin_note,
+           du.username as decided_by_username, lr.decided_at, lr.created_at
+    FROM leave_requests lr
+    LEFT JOIN people p ON p.id = lr.person_id
+    LEFT JOIN users ru ON ru.id = lr.requested_by_user_id
+    LEFT JOIN users du ON du.id = lr.decided_by_user_id
+  `;
+
+  const clauses: string[] = [];
+  const bindings: unknown[] = [];
+
+  if (user.role !== 'admin') {
+    if (user.personId === null) return [];
+    clauses.push('lr.person_id = ?');
+    bindings.push(user.personId);
+  }
+  if (year !== undefined) {
+    const yStart = `${String(year).padStart(4, '0')}-01-01`;
+    const yEnd = `${String(year).padStart(4, '0')}-12-31`;
+    clauses.push('lr.end_date >= ? AND lr.start_date <= ?');
+    bindings.push(yStart, yEnd);
+  }
+
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const sql = `${baseSql} ${where} ORDER BY CASE WHEN lr.status = 'pending' THEN 0 ELSE 1 END ASC, lr.id DESC LIMIT 200`;
+  const stmt = bindings.length > 0 ? db.prepare(sql).bind(...bindings) : db.prepare(sql);
+  const { results } = await stmt.all<DbLeaveRequestRow>();
+  return (results ?? []).map(mapLeaveRequestRow);
+}
+
+export async function countPendingLeaveRequests(db: D1Database): Promise<number> {
+  const row = await db
+    .prepare("SELECT COUNT(*) as cnt FROM leave_requests WHERE status = 'pending'")
+    .first<{ cnt: number }>();
   return Number(row?.cnt ?? 0);
 }

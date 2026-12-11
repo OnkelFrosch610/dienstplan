@@ -217,23 +217,55 @@ export const api = {
     return invoke<AppBootstrapPayload>('reset_db_path', { copyCurrent, year });
   },
 
-  savePdfFile(path: string, base64Data: string): Promise<string> {
+  async savePdfFile(path: string, base64Data: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      const bin = atob(base64Data);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = path || 'Dienstplan.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return path;
+    }
     return invoke<string>('save_pdf_file', { path, base64Data });
   },
 
-  saveTextFile(path: string, content: string): Promise<string> {
+  async saveTextFile(path: string, content: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = path || 'Dienstplan.ics';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return path;
+    }
     return invoke<string>('save_text_file', { path, content });
   },
 
-  openIcsInCalendar(filename: string, content: string): Promise<string> {
+  async openIcsInCalendar(filename: string, content: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      return this.saveTextFile(filename, content);
+    }
     return invoke<string>('open_ics_in_calendar', { filename, content });
   },
 
-  revealInFinder(path: string): Promise<void> {
+  async revealInFinder(path: string): Promise<void> {
+    if (!isTauriRuntime()) return;
     return invoke<void>('reveal_in_finder', { path });
   },
 
-  openFile(path: string): Promise<void> {
+  async openFile(path: string): Promise<void> {
+    if (!isTauriRuntime()) return;
     return invoke<void>('open_file', { path });
   },
 
@@ -259,6 +291,7 @@ export const api = {
   },
 
   async pickSavePdfPath(defaultFilename: string): Promise<string | null> {
+    if (!isTauriRuntime()) return defaultFilename;
     const selected = await saveDialog({
       title: 'Dienstplan als DIN-A4-PDF speichern',
       defaultPath: defaultFilename,
@@ -268,6 +301,7 @@ export const api = {
   },
 
   async pickSaveIcsPath(defaultFilename: string): Promise<string | null> {
+    if (!isTauriRuntime()) return defaultFilename;
     const selected = await saveDialog({
       title: 'Dienstplan als Kalenderdatei (.ics) speichern',
       defaultPath: defaultFilename,

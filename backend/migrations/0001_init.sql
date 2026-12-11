@@ -70,3 +70,39 @@ CREATE TABLE IF NOT EXISTS vacation_allowances (
   special_leave_note TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (person_id, year)
 );
+
+CREATE TABLE IF NOT EXISTS leave_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  requested_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  dates_json TEXT NOT NULL DEFAULT '[]',
+  day_count REAL NOT NULL DEFAULT 1.0,
+  request_type TEXT NOT NULL DEFAULT 'U' CHECK (request_type IN ('U', 'SU')),
+  half_day INTEGER NOT NULL DEFAULT 0 CHECK (half_day IN (0, 1)),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
+  employee_note TEXT NOT NULL DEFAULT '',
+  admin_note TEXT NOT NULL DEFAULT '',
+  decided_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  decided_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_leave_requests_status ON leave_requests(status);
+CREATE INDEX IF NOT EXISTS idx_leave_requests_person ON leave_requests(person_id, start_date);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  actor_username TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_person_id INTEGER REFERENCES people(id) ON DELETE SET NULL,
+  target_person_name TEXT,
+  summary TEXT NOT NULL,
+  details_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_person ON audit_logs(target_person_id);

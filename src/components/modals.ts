@@ -6,8 +6,10 @@ import type { BackupsPayload, FederalStateCode, Person, ThemeMode } from '../typ
 import { checkForAppUpdates, getCurrentAppVersion, getPendingUpdate, openUpdateDialog } from '../updater';
 import { PRESET_COLORS, escapeHtml, formatBytes, getTodayIso } from '../utils';
 import { openAdminUsersModal } from './adminModal';
+import { openAuditLogModal } from './auditModal';
 import { openChangePasswordModal } from './authScreen';
 import { ICONS } from './icons';
+import { openLeaveRequestsModal } from './requestsModal';
 
 export function closeActiveModal(): void {
   document.getElementById('active-modal-overlay')?.remove();
@@ -300,7 +302,7 @@ export function openCategoriesModal(): void {
 export function openSettingsModal(): void {
   const { body, footer } = createModalShell('Einstellungen', 'wide');
   let backupsPayload: BackupsPayload | null = null;
-  let appVersion = '1.3.2';
+  let appVersion = '1.4.0';
   let checkingUpdates = false;
 
   void getCurrentAppVersion().then((v) => {
@@ -352,18 +354,23 @@ export function openSettingsModal(): void {
         <div class="muted-note">
           Betrieb: <strong>${escapeHtml(s.companyName)}</strong> · Angemeldet als <code>@${escapeHtml(s.cloudUser?.username ?? '')}</code>
         </div>
-        <div class="path-box" title="Cloudflare Worker Server-URL">${escapeHtml(s.cloudServerUrl)}</div>
+        <div class="path-box" title="Server-URL (auch direkt am Handy & Tablet im Browser als Web-App nutzbar!)">${escapeHtml(s.cloudServerUrl)}</div>
+        <div class="muted-note" style="font-size:11.5px">
+          Tipp für <strong>Handy & Tablet (iOS / iPadOS / Android)</strong>: Öffne diese Server-Adresse einfach im Browser und tippe auf <em>„Zum Home-Bildschirm hinzufügen“</em>.
+        </div>
         <div class="btn-row">
+          <button type="button" class="btn btn-primary" data-mode-action="open-requests">${ICONS.inbox}<span>Urlaubsanträge${isAdmin && s.pendingLeaveRequestsCount > 0 ? ` (${s.pendingLeaveRequestsCount})` : ''}</span></button>
           ${
             isAdmin
-              ? `<button type="button" class="btn btn-primary" data-mode-action="admin-users">${ICONS.users}<span>Benutzer & Rechte verwalten</span></button>`
+              ? `<button type="button" class="btn" data-mode-action="admin-users">${ICONS.users}<span>Benutzer & Rechte</span></button>
+                 <button type="button" class="btn" data-mode-action="admin-audit">${ICONS.history}<span>Änderungshistorie</span></button>`
               : ''
           }
           <button type="button" class="btn" data-mode-action="change-pw">Passwort ändern…</button>
-          <button type="button" class="btn" data-mode-action="sync-now">Jetzt synchronisieren</button>
+          <button type="button" class="btn" data-mode-action="sync-now">Synchronisieren</button>
           ${
             canGoPrivate
-              ? `<button type="button" class="btn" data-mode-action="switch-private">Zu Privat (lokal) wechseln</button>`
+              ? `<button type="button" class="btn" data-mode-action="switch-private">Zu Privat (lokal)</button>`
               : ''
           }
           <button type="button" class="btn btn-danger" data-mode-action="logout">Abmelden</button>
@@ -529,6 +536,12 @@ export function openSettingsModal(): void {
     });
     body.querySelector('[data-mode-action="admin-users"]')?.addEventListener('click', () => {
       openAdminUsersModal();
+    });
+    body.querySelector('[data-mode-action="admin-audit"]')?.addEventListener('click', () => {
+      openAuditLogModal();
+    });
+    body.querySelector('[data-mode-action="open-requests"]')?.addEventListener('click', () => {
+      openLeaveRequestsModal();
     });
     body.querySelector('[data-mode-action="change-pw"]')?.addEventListener('click', () => {
       openChangePasswordModal(false);

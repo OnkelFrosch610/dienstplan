@@ -53,6 +53,7 @@ export interface StoreState {
   cloudServerUrl: string;
   companyName: string;
   cloudUser: CloudUser | null;
+  pendingLeaveRequestsCount: number;
 
   year: number;
   month: number; // 1..12
@@ -110,6 +111,7 @@ class AppStore {
       cloudServerUrl: getSavedCloudServerUrl(),
       companyName: 'Betrieblicher Dienstplan',
       cloudUser: null,
+      pendingLeaveRequestsCount: 0,
 
       year: now.getFullYear(),
       month: now.getMonth() + 1,
@@ -228,6 +230,7 @@ class AppStore {
     this.state.authScreen = 'none';
     this.state.companyName = payload.companyName;
     this.state.cloudUser = payload.user;
+    this.state.pendingLeaveRequestsCount = payload.pendingLeaveRequestsCount ?? 0;
     this.state.settings = payload.settings;
     this.state.theme = getSavedLocalTheme();
 
@@ -284,6 +287,7 @@ class AppStore {
       const payload = await api.getCloudBootstrap(this.state.year);
       this.state.companyName = payload.companyName;
       this.state.cloudUser = payload.user;
+      this.state.pendingLeaveRequestsCount = payload.pendingLeaveRequestsCount ?? 0;
       this.state.settings = payload.settings;
       const rawState = payload.settings.federal_state ?? this.state.federalState;
       if (isValidFederalState(rawState)) this.state.federalState = rawState;

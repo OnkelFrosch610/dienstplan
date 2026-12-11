@@ -2,7 +2,9 @@ import './styles/tokens.css';
 import './styles/app.css';
 import './styles/print.css';
 
+import { isTauriRuntime } from './api';
 import { openAdminUsersModal } from './components/adminModal';
+import { openAuditLogModal } from './components/auditModal';
 import { renderAuthScreen } from './components/authScreen';
 import { openExportModal } from './components/exportModal';
 import {
@@ -14,10 +16,11 @@ import {
 } from './components/modals';
 import { renderMonthView } from './components/monthView';
 import { closeNotePopover } from './components/notePopover';
+import { openLeaveRequestsModal } from './components/requestsModal';
 import { openSearchModal } from './components/searchModal';
 import { openSeriesModal } from './components/seriesModal';
 import { renderStatsView } from './components/statsPanel';
-import { renderBrushBar, renderToolbar } from './components/toolbar';
+import { renderBrushBar, renderMobileBottomNav, renderToolbar } from './components/toolbar';
 import { renderYearView } from './components/yearView';
 import { initResponsiveScaling } from './responsive';
 import { store } from './state';
@@ -80,6 +83,8 @@ function renderApp(): void {
     onOpenSettings: openSettingsModal,
     onOpenCategories: openCategoriesModal,
     onOpenAdminUsers: openAdminUsersModal,
+    onOpenRequests: openLeaveRequestsModal,
+    onOpenAuditLog: openAuditLogModal,
     onOpenSearch: openSearchModal,
   });
   appRoot.appendChild(toolbar);
@@ -117,6 +122,15 @@ function renderApp(): void {
   }
 
   appRoot.appendChild(mainArea);
+
+  // Mobile Bottom Tab Bar (visible on phones <= 767px via CSS; hidden on tablets & desktops)
+  appRoot.appendChild(
+    renderMobileBottomNav({
+      onOpenRequests: openLeaveRequestsModal,
+      onOpenSearch: openSearchModal,
+      onOpenSettings: openSettingsModal,
+    })
+  );
 
   // Restore scroll positions smoothly
   const nextGridScroll = appRoot.querySelector<HTMLElement>('.grid-scroll');
@@ -221,3 +235,12 @@ void store.init();
 window.setTimeout(() => {
   void checkForAppUpdates({ silent: true });
 }, 3000);
+
+// Register PWA Service Worker when running as Phone / Tablet Web App
+if (!isTauriRuntime() && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js').catch(() => {
+      // Ignore registration failure on non-HTTPS dev origins
+    });
+  });
+}

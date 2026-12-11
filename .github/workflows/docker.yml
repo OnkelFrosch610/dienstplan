@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - 'backend/**'
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
       - 'docker-compose.yml'
       - '.github/workflows/docker.yml'
     tags:
@@ -47,7 +50,7 @@ jobs:
       - name: Build & push multi-arch image (amd64 + arm64)
         uses: docker/build-push-action@v6
         with:
-          context: ./backend
+          context: .
           file: ./backend/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true

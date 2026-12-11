@@ -458,3 +458,89 @@ export function findNextVacationBlock(
     isTentativeOnly,
   };
 }
+
+export function isAbsenceCategory(cat: Category): boolean {
+  if (cat.isSystemMasked) return true;
+  const code = cat.shortCode.trim().toUpperCase();
+  const name = cat.name.trim().toLowerCase();
+  if (
+    code === 'A' ||
+    code === 'HO' ||
+    name === 'arbeit' ||
+    name.includes('homeoffice') ||
+    name.includes('dienst') ||
+    name.includes('büro')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export interface DailyStaffingInfo {
+  day: number;
+  iso: string;
+  totalPeople: number;
+  presentCount: number;
+  absentCount: number;
+  ratio: number;
+  level: 'ok' | 'low' | 'critical';
+  absentDetails: string[];
+}
+
+/**
+ * Computes daily team staffing / absence counts for each day in a given month.
+ * Half-day absences count as 0.5 absent / 0.5 present.
+ */
+export function computeDailyStaffing(
+  people: Person[],
+  categories: Category[],
+  entries: Entry[],
+  year: number,
+  month: number
+): DailyStaffingInfo[] {
+  const days = daysInMonth(year, month);
+  const totalPeople = people.length;
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+  const entryMap = new Map(entries.map((e) => [entryKey(e.personId, e.date), e]));
+  const result: DailyStaffingInfo[] = [];
+
+  for (let d = 1; d <= days; d++) {
+    const iso = formatIsoDate(year, month, d);
+    let absentCount = 0;
+    const absentDetails: string[] = [];
+
+    for (const p of people) {
+      const e = entryMap.get(entryKey(p.id, iso));
+      if (!e || e.categoryId === null) continue;
+      const cat = catMap.get(e.categoryId);
+      if (!cat) continue;
+      if (isAbsenceCategory(cat)) {
+        const frac = getEntryDayFraction(e);
+        absentCount = round2(absentCount + frac);
+        absentDetails.push(`${p.name}: ${cat.name}${frac === 0.5 ? ' (½)' : ''}`);
+      }
+    }
+
+    const presentCount = Math.max(0, round2(totalPeople - absentCount));
+    const ratio = totalPeople > 0 ? presentCount / totalPeople : 1;
+    const level: 'ok' | 'low' | 'critical' =
+      totalPeople === 0 || presentCount <= 0
+        ? 'critical'
+        : ratio < 0.5
+        ? 'low'
+        : 'ok';
+
+    result.push({
+      day: d,
+      iso,
+      totalPeople,
+      presentCount,
+      absentCount,
+      ratio,
+      level,
+      absentDetails,
+    });
+  }
+
+  return result;
+}

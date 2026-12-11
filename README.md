@@ -38,8 +38,14 @@ Fertige Installationspakete stehen unter **[Releases](../../releases)** zum kost
 - **Urlaubskonto (`U` vs. `GU`), Nächster Urlaub, Jahresnotizen & Brückentags-Finder:**
   - Live-Urlaubskonto mit Jahresanspruch, Vorjahresübertrag, zweistufiger Trennung von festem `Urlaub (U)` und `Geplantem Urlaub (GU)`, 1-Klick-Bestätigung ganzer `GU`-Blöcke im Rechtsklick-Popover, Sonderurlaub-Genehmigungsstatus, Countdown zum nächsten Urlaub, klickbarer Jahresnotizen-Liste sowie automatischem **Brückentags-Finder** mit 1-Klick-Einplanung.
 - **Globale Schnellsuche (`⌘K` / `Strg+K`):** Findet offline in Echtzeit Tagesnotizen, gesetzliche Feiertage, Schulferien, Personen und Einträge und springt direkt in den passenden Monat.
+- **Urlaubsantrags-Workflow, Besetzungsleiste & Audit-Log (ab v1.4.0):**
+  - **Urlaubsanträge:** Mitarbeiter beantragen Urlaub oder Sonderurlaub (automatisch als `GU` vorgemerkt) → Admins sehen offene Anträge mit Zähler-Badge und genehmigen (`GU` → `U`) oder lehnen mit Kommentar per Klick ab.
+  - **Besetzungs- & Abwesenheitsleiste:** Zeigt in der Monatsansicht pro Werktag an, wie viele Personen anwesend sind – mit farblicher Warnung bei Unterbesetzung (< 50 %).
+  - **Änderungshistorie (Audit-Log):** Admins sehen nachvollziehbar, wer wann welchen Eintrag, Antrag oder Benutzer geändert hat.
+- **Handy- & Tablet-Web-App (PWA für iPhone, iPad & Android):**
+  - Der Firmen-Server (sowohl Cloudflare Workers als auch der Docker-Server) liefert die komplette App direkt als installierbare Web-App (PWA) aus – optimiert für **Smartphones** (Bottom-Tab-Bar, Touch-Swipe, Long-Press für Notizen) und **Tablets** (iPad / Android-Tablet im Hoch- & Querformat). Einfach die Server-URL im mobilen Browser öffnen und auf **„Zum Home-Bildschirm hinzufügen“** tippen!
 - **DIN-A4-Querformat PDF-Export, Druck & Kalender-Export (`.ics`):**
-  - Vektor-PDF im DIN-A4-Querformat (`@page { size: A4 landscape; }`) für Einzelmonat oder Jahresübersicht („Nur Ich“ oder Team).
+  - Vektor-PDF im DIN-A4-Querformat (`@page { size: A4 landscape; }`) für Einzelmonat oder Jahresübersicht („Nur Ich“ oder Team) – inklusive Feiertagen **und** Schulferien passend zum Bundesland.
   - RFC-5545-konformer `.ics`-Export für Apple Kalender, Outlook, Google Calendar & Thunderbird.
 - **Automatische 1-Klick-Updates (ab v1.1.0):**
   - Prüft beim Start leise auf neue signierte GitHub-Releases (Windows, macOS & Linux) und installiert Updates per Klick direkt in der App – ohne Datenverlust und komplett offline-kompatibel.

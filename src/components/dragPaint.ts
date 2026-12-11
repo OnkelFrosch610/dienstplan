@@ -127,6 +127,69 @@ export function bindCalendarGridInteractions(container: HTMLElement): void {
     if (!cell) return;
 
     const personId = Number(cell.dataset.personId);
+    const date = cell.dataset.date!;
+
+    // Touch-friendly interaction for Phones & Tablets (iPad / Android):
+    // - Allows native smooth scrolling in any direction
+    // - Short tap paints/toggles the active brush
+    // - Long-press (~420ms) opens the Note & Details popover (replaces right-click)
+    if (e.pointerType === 'touch') {
+      if (!store.canEditPerson(personId)) {
+        return;
+      }
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let moved = false;
+      let longPressFired = false;
+
+      const longPressTimer = window.setTimeout(() => {
+        if (moved) return;
+        longPressFired = true;
+        openNotePopover({
+          personId,
+          date,
+          anchorRect: cell.getBoundingClientRect(),
+        });
+      }, 420);
+
+      const cleanupTouch = () => {
+        window.clearTimeout(longPressTimer);
+        window.removeEventListener('pointermove', onTouchMove);
+        window.removeEventListener('pointerup', onTouchUp);
+        window.removeEventListener('pointercancel', onTouchCancel);
+      };
+
+      const onTouchMove = (mv: PointerEvent) => {
+        if (Math.hypot(mv.clientX - startX, mv.clientY - startY) > 10) {
+          moved = true;
+          window.clearTimeout(longPressTimer);
+        }
+      };
+
+      const onTouchUp = () => {
+        cleanupTouch();
+        if (moved || longPressFired) return;
+        const brush = store.state.activeBrush;
+        const existing = store.getEntry(personId, date);
+        const desiredFrac = store.state.halfDayBrush ? 0.5 : 1;
+        const sameCatAndFrac =
+          existing?.categoryId === brush && getEntryDayFraction(existing) === desiredFrac;
+        const targetCatId: number | null =
+          brush === 'erase' ? null : sameCatAndFrac ? null : brush;
+        store.state.lastClickedCell = { personId, date };
+        commitRange(personId, date, date, targetCatId);
+      };
+
+      const onTouchCancel = () => {
+        cleanupTouch();
+      };
+
+      window.addEventListener('pointermove', onTouchMove, { passive: true });
+      window.addEventListener('pointerup', onTouchUp);
+      window.addEventListener('pointercancel', onTouchCancel);
+      return;
+    }
+
     if (!store.canEditPerson(personId)) {
       store.showToast('Du kannst im betrieblichen Modus nur deine eigene Zeile bearbeiten.', 'info');
       return;
@@ -136,13 +199,12 @@ export function bindCalendarGridInteractions(container: HTMLElement): void {
       e.preventDefault();
       openNotePopover({
         personId,
-        date: cell.dataset.date!,
+        date,
         anchorRect: cell.getBoundingClientRect(),
       });
       return;
     }
 
-    const date = cell.dataset.date!;
     const brush = store.state.activeBrush;
     const existing = store.getEntry(personId, date);
     const desiredFrac = store.state.halfDayBrush ? 0.5 : 1;
