@@ -7,6 +7,7 @@ import {
   generateIcsCalendar,
 } from '../export/icsGenerator';
 import { generateA4LandscapePdf, toPdfSafeText } from '../export/pdfGenerator';
+import { renderPrintHtml } from '../export/printRenderer';
 import {
   FEDERAL_STATES,
   getPublicHolidaysForMonth,
@@ -494,5 +495,112 @@ describe('Half Days (0.5) & Next Vacation Block (v1.3.0)', () => {
 
     const noneLeft = findNextVacationBlock(1, sampleCategories, entries, '2026-08-01');
     expect(noneLeft).toBeNull();
+  });
+});
+
+describe('School Holidays in PDF Export & Print View (v1.3.2)', () => {
+  it('renders state-specific school holidays in print HTML and respects toggle', () => {
+    // July 2026: Hessen has Sommerferien (29.06.–07.08.), Bayern has none in July (starts 03.08.)
+    const heMonthHtml = renderPrintHtml({
+      options: {
+        scope: 'self',
+        period: 'month',
+        year: 2026,
+        month: 7,
+        includeStats: true,
+        includeHolidaysList: true,
+        includeSchoolHolidays: true,
+        includeNotes: true,
+      },
+      federalState: 'HE',
+      people: samplePeople,
+      categories: sampleCategories,
+      entries: sampleEntries,
+    });
+    expect(heMonthHtml).toContain('Sommerferien');
+    expect(heMonthHtml).toContain('Schulferien Juli 2026 (HE)');
+
+    const byMonthHtml = renderPrintHtml({
+      options: {
+        scope: 'self',
+        period: 'month',
+        year: 2026,
+        month: 7,
+        includeStats: true,
+        includeHolidaysList: true,
+        includeSchoolHolidays: true,
+        includeNotes: true,
+      },
+      federalState: 'BY',
+      people: samplePeople,
+      categories: sampleCategories,
+      entries: sampleEntries,
+    });
+    expect(byMonthHtml).not.toContain('Sommerferien');
+    expect(byMonthHtml).toContain('Keine Schulferien in diesem Zeitraum.');
+
+    const heYearHtml = renderPrintHtml({
+      options: {
+        scope: 'self',
+        period: 'year',
+        year: 2026,
+        month: 7,
+        includeStats: true,
+        includeHolidaysList: true,
+        includeSchoolHolidays: true,
+        includeNotes: true,
+      },
+      federalState: 'HE',
+      people: samplePeople,
+      categories: sampleCategories,
+      entries: sampleEntries,
+    });
+    expect(heYearHtml).toContain('s-sf');
+    expect(heYearHtml).toContain('Schulferien 2026 (HE)');
+    expect(heYearHtml).toContain('Osterferien');
+
+    const disabledHtml = renderPrintHtml({
+      options: {
+        scope: 'self',
+        period: 'year',
+        year: 2026,
+        month: 7,
+        includeStats: true,
+        includeHolidaysList: true,
+        includeSchoolHolidays: false,
+        includeNotes: true,
+      },
+      federalState: 'HE',
+      people: samplePeople,
+      categories: sampleCategories,
+      entries: sampleEntries,
+    });
+    expect(disabledHtml).not.toContain('Schulferien 2026 (HE)');
+    expect(disabledHtml).not.toContain('s-sf');
+  });
+
+  it('generates valid A4 landscape PDFs with school holidays across all 4 layouts', () => {
+    for (const scope of ['self', 'team'] as const) {
+      for (const period of ['month', 'year'] as const) {
+        const pdf = generateA4LandscapePdf({
+          options: {
+            scope,
+            period,
+            year: 2026,
+            month: 7,
+            includeStats: true,
+            includeHolidaysList: true,
+            includeSchoolHolidays: true,
+            includeNotes: true,
+          },
+          federalState: 'HE',
+          people: samplePeople,
+          categories: sampleCategories,
+          entries: sampleEntries,
+        });
+        expect(pdf.pageCount).toBeGreaterThanOrEqual(1);
+        expect(pdf.base64.length).toBeGreaterThan(500);
+      }
+    }
   });
 });

@@ -300,7 +300,7 @@ export function openCategoriesModal(): void {
 export function openSettingsModal(): void {
   const { body, footer } = createModalShell('Einstellungen', 'wide');
   let backupsPayload: BackupsPayload | null = null;
-  let appVersion = '1.3.1';
+  let appVersion = '1.3.2';
   let checkingUpdates = false;
 
   void getCurrentAppVersion().then((v) => {

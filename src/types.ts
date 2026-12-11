@@ -152,6 +152,7 @@ export interface ExportOptions {
   month: number; // 1..12 (used when period === 'month')
   includeStats: boolean;
   includeHolidaysList: boolean;
+  includeSchoolHolidays?: boolean;
   includeNotes: boolean;
 }
 

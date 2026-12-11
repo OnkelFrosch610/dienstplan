@@ -5,6 +5,14 @@ import {
   getPublicHolidaysList,
   getPublicHolidaysMap,
 } from '../holidays';
+import {
+  formatSchoolHolidayRange,
+  getSchoolHolidaysForMonth,
+  getSchoolHolidaysList,
+  getSchoolHolidaysMap,
+  hasSchoolHolidayDataForYear,
+  type SchoolHolidayPeriod,
+} from '../schoolHolidays';
 import type {
   Category,
   Entry,
@@ -126,10 +134,15 @@ function drawPageHeader(
   return MARGIN_TOP + 14.5;
 }
 
-function drawLegend(doc: jsPDF, categories: Category[], startY: number): number {
+function drawLegend(
+  doc: jsPDF,
+  categories: Category[],
+  startY: number,
+  includeSchoolHolidays = true
+): number {
   let x = MARGIN_X;
   let y = startY;
-  const rowH = 5.2;
+  const rowH = 5.0;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
@@ -168,11 +181,18 @@ function drawLegend(doc: jsPDF, categories: Category[], startY: number): number 
     x += totalW;
   }
 
-  // Weekend & Holiday swatches
+  // Weekend, Holiday & School Holiday swatches
   const specials: Array<{ label: string; fill: [number, number, number]; border: [number, number, number] }> = [
     { label: 'Wochenende', fill: [236, 239, 244], border: [203, 213, 225] },
     { label: 'Feiertag', fill: [254, 226, 226], border: [220, 38, 38] },
   ];
+  if (includeSchoolHolidays) {
+    specials.push({
+      label: 'Schulferien',
+      fill: [254, 243, 199],
+      border: [217, 119, 6],
+    });
+  }
 
   for (const sp of specials) {
     doc.setFont('helvetica', 'normal');
@@ -288,6 +308,43 @@ function drawHolidayMultiColumn(
   return y + rows * 3.8 + 2;
 }
 
+function drawSchoolHolidayLine(
+  doc: jsPDF,
+  schoolHolidays: SchoolHolidayPeriod[],
+  year: number,
+  heading: string,
+  startY: number
+): number {
+  if (startY > MAX_Y - 4.5) return startY;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.9);
+  doc.setTextColor(180, 83, 9);
+  const headText = toPdfSafeText(heading) + ': ';
+  const headW = doc.getTextWidth(headText);
+  doc.text(headText, MARGIN_X, startY + 2.9);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(51, 65, 85);
+  const body =
+    schoolHolidays.length === 0
+      ? hasSchoolHolidayDataForYear(year)
+        ? 'Keine Schulferien in diesem Zeitraum.'
+        : 'Für dieses Jahr sind keine Schulferien hinterlegt.'
+      : schoolHolidays
+          .map((sf) => `${formatSchoolHolidayRange(sf, year)} ${sf.name}`)
+          .join('  \u00B7  ');
+
+  const lines = doc.splitTextToSize(toPdfSafeText(body), CONTENT_W - headW - 2) as string[];
+  const maxLines = Math.min(lines.length, 2);
+  for (let i = 0; i < maxLines; i++) {
+    const xPos = i === 0 ? MARGIN_X + headW : MARGIN_X;
+    if (startY + 2.9 + i * 3.3 > MAX_Y) break;
+    doc.text(lines[i], xPos, startY + 2.9 + i * 3.3);
+  }
+  return startY + 2.9 + maxLines * 3.3 + 1;
+}
+
 function formatPersonSummary(
   categories: Category[],
   counts: Record<number, number>
@@ -313,6 +370,7 @@ function drawTeamMonthTable(
   entryMap: Map<string, Entry>,
   catMap: Map<number, Category>,
   holidaysMap: Map<string, HolidayInfo>,
+  schoolHolidaysMap: Map<string, SchoolHolidayPeriod> | null,
   includeStats: boolean,
   startY: number,
   rowH: number,
@@ -350,12 +408,15 @@ function drawTeamMonthTable(
     const iso = formatIsoDate(year, month, d);
     const wknd = isWeekend(year, month, d);
     const hol = holidaysMap.has(iso);
+    const sf = schoolHolidaysMap ? schoolHolidaysMap.has(iso) : false;
     const wd = WEEKDAY_SHORT_DE[getWeekdayIndex(year, month, d)];
 
     if (hol) {
       doc.setFillColor(254, 226, 226);
     } else if (wknd) {
       doc.setFillColor(236, 239, 244);
+    } else if (sf) {
+      doc.setFillColor(254, 243, 199);
     } else {
       doc.setFillColor(241, 245, 249);
     }
@@ -363,8 +424,12 @@ function drawTeamMonthTable(
 
     if (hol) {
       doc.setFillColor(220, 38, 38);
-      doc.rect(x, y, dayColW, 0.8, 'F');
+      doc.rect(x, y, dayColW, 0.85, 'F');
       doc.setTextColor(185, 28, 28);
+    } else if (sf) {
+      doc.setFillColor(245, 158, 11);
+      doc.rect(x, y, dayColW, 0.85, 'F');
+      doc.setTextColor(wknd ? 100 : 180, wknd ? 116 : 83, wknd ? 139 : 9);
     } else if (wknd) {
       doc.setTextColor(100, 116, 139);
     } else {
@@ -431,6 +496,7 @@ function drawTeamMonthTable(
       const iso = formatIsoDate(year, month, d);
       const wknd = isWeekend(year, month, d);
       const hol = holidaysMap.has(iso);
+      const sf = schoolHolidaysMap ? schoolHolidaysMap.has(iso) : false;
       const entry = entryMap.get(entryKey(person.id, iso));
       const cat = entry && entry.categoryId !== null ? catMap.get(entry.categoryId) : undefined;
 
@@ -438,11 +504,18 @@ function drawTeamMonthTable(
         doc.setFillColor(254, 242, 242);
       } else if (wknd) {
         doc.setFillColor(241, 245, 249);
+      } else if (sf) {
+        doc.setFillColor(254, 249, 224);
       } else {
         doc.setFillColor(rowBg[0], rowBg[1], rowBg[2]);
       }
       doc.setDrawColor(203, 213, 225);
       doc.rect(x, curY, dayColW, rowH, 'FD');
+
+      if (sf) {
+        doc.setFillColor(245, 158, 11);
+        doc.rect(x, curY, dayColW, 0.55, 'F');
+      }
 
       if (cat) {
         const isHalf = isHalfDayEntry(entry);
@@ -511,12 +584,17 @@ function renderTeamMonthPdf(
   entryMap: Map<string, Entry>,
   catMap: Map<number, Category>,
   holidaysMap: Map<string, HolidayInfo>,
+  schoolHolidaysMap: Map<string, SchoolHolidayPeriod> | null,
   createdLabel: string
 ): void {
   const { options, federalState, people, categories, entries } = input;
   const stateName = getFederalStateName(federalState);
   const monthName = MONTH_NAMES_DE[options.month - 1];
   const monthHolidays = getPublicHolidaysForMonth(options.year, options.month, federalState);
+  const showSchoolHolidays = options.includeSchoolHolidays !== false;
+  const monthSchoolHolidays = showSchoolHolidays
+    ? getSchoolHolidaysForMonth(options.year, options.month, federalState)
+    : [];
 
   const maxPeoplePerPage = 16;
   const chunks: Person[][] = [];
@@ -537,7 +615,7 @@ function renderTeamMonthPdf(
       createdLabel
     );
 
-    const rowH = chunk.length <= 10 ? 8.8 : chunk.length <= 14 ? 7.6 : 6.8;
+    const rowH = chunk.length <= 10 ? 8.6 : chunk.length <= 14 ? 7.4 : 6.6;
     let curY = drawTeamMonthTable(
       doc,
       options.year,
@@ -547,6 +625,7 @@ function renderTeamMonthPdf(
       entryMap,
       catMap,
       holidaysMap,
+      schoolHolidaysMap,
       options.includeStats,
       yStart,
       rowH,
@@ -555,14 +634,24 @@ function renderTeamMonthPdf(
       'month'
     );
 
-    curY += 4;
-    curY = drawLegend(doc, categories, curY);
+    curY += 3.5;
+    curY = drawLegend(doc, categories, curY, showSchoolHolidays);
 
     if (options.includeHolidaysList) {
       curY = drawHolidayLine(
         doc,
         monthHolidays,
         `Feiertage ${monthName} ${options.year} (${federalState})`,
+        curY
+      );
+    }
+
+    if (showSchoolHolidays) {
+      curY = drawSchoolHolidayLine(
+        doc,
+        monthSchoolHolidays,
+        options.year,
+        `Schulferien ${monthName} ${options.year} (${federalState})`,
         curY
       );
     }
@@ -605,6 +694,7 @@ function renderSelfMonthPdf(
   entryMap: Map<string, Entry>,
   catMap: Map<number, Category>,
   holidaysMap: Map<string, HolidayInfo>,
+  schoolHolidaysMap: Map<string, SchoolHolidayPeriod> | null,
   createdLabel: string
 ): void {
   const { options, federalState, categories, entries } = input;
@@ -614,6 +704,7 @@ function renderSelfMonthPdf(
   const firstWd = getWeekdayIndex(options.year, options.month, 1);
   const totalSlots = firstWd + days;
   const numWeeks = Math.ceil(totalSlots / 7);
+  const showSchoolHolidays = options.includeSchoolHolidays !== false;
 
   let curY = drawPageHeader(
     doc,
@@ -623,10 +714,10 @@ function renderSelfMonthPdf(
   );
 
   const colW = CONTENT_W / 7;
-  const headerH = 7.2;
-  const reservedBottom = 26;
+  const headerH = 7.0;
+  const reservedBottom = showSchoolHolidays ? 31 : 26;
   const gridAvailH = MAX_Y - curY - headerH - reservedBottom;
-  const cellH = Math.min(28, Math.max(19, gridAvailH / numWeeks));
+  const cellH = Math.min(27, Math.max(18.5, gridAvailH / numWeeks));
 
   // Weekday headers
   for (let c = 0; c < 7; c++) {
@@ -660,6 +751,7 @@ function renderSelfMonthPdf(
 
       const iso = formatIsoDate(options.year, options.month, dayNum);
       const hol = holidaysMap.get(iso);
+      const sf = schoolHolidaysMap ? schoolHolidaysMap.get(iso) : undefined;
       const entry = entryMap.get(entryKey(selfPerson.id, iso));
       const cat = entry && entry.categoryId !== null ? catMap.get(entry.categoryId) : undefined;
 
@@ -667,6 +759,8 @@ function renderSelfMonthPdf(
         doc.setFillColor(254, 242, 242);
       } else if (isWknd) {
         doc.setFillColor(244, 246, 250);
+      } else if (sf) {
+        doc.setFillColor(254, 249, 224);
       } else {
         doc.setFillColor(255, 255, 255);
       }
@@ -676,20 +770,34 @@ function renderSelfMonthPdf(
       if (hol) {
         doc.setFillColor(220, 38, 38);
         doc.rect(x, y, colW, 0.9, 'F');
+      } else if (sf) {
+        doc.setFillColor(245, 158, 11);
+        doc.rect(x, y, colW, 0.9, 'F');
       }
 
       // Day number
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
-      doc.setTextColor(hol ? 185 : isWknd ? 100 : 15, hol ? 28 : isWknd ? 116 : 23, hol ? 28 : isWknd ? 139 : 42);
+      doc.setTextColor(
+        hol ? 185 : isWknd ? 100 : sf ? 180 : 15,
+        hol ? 28 : isWknd ? 116 : sf ? 83 : 23,
+        hol ? 28 : isWknd ? 139 : sf ? 9 : 42
+      );
       doc.text(String(dayNum), x + 2, y + 4.8);
 
-      // Holiday label top-right
+      // Holiday / School Holiday label top-right
       if (hol) {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(6.2);
         doc.setTextColor(185, 28, 28);
         doc.text(fitText(doc, hol.name, colW - 10), x + colW - 1.8, y + 4.5, {
+          align: 'right',
+        });
+      } else if (sf) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.0);
+        doc.setTextColor(180, 83, 9);
+        doc.text(fitText(doc, sf.name, colW - 10), x + colW - 1.8, y + 4.5, {
           align: 'right',
         });
       }
@@ -749,14 +857,25 @@ function renderSelfMonthPdf(
     curY += 5.2;
   }
 
-  curY = drawLegend(doc, categories, curY);
+  curY = drawLegend(doc, categories, curY, showSchoolHolidays);
 
   if (options.includeHolidaysList) {
     const monthHolidays = getPublicHolidaysForMonth(options.year, options.month, federalState);
-    drawHolidayLine(
+    curY = drawHolidayLine(
       doc,
       monthHolidays,
       `Feiertage ${monthName} ${options.year} (${federalState})`,
+      curY
+    );
+  }
+
+  if (showSchoolHolidays) {
+    const monthSchoolHolidays = getSchoolHolidaysForMonth(options.year, options.month, federalState);
+    drawSchoolHolidayLine(
+      doc,
+      monthSchoolHolidays,
+      options.year,
+      `Schulferien ${monthName} ${options.year} (${federalState})`,
       curY
     );
   }
@@ -770,11 +889,16 @@ function renderSelfYearPdf(
   entryMap: Map<string, Entry>,
   catMap: Map<number, Category>,
   holidaysMap: Map<string, HolidayInfo>,
+  schoolHolidaysMap: Map<string, SchoolHolidayPeriod> | null,
   createdLabel: string
 ): void {
   const { options, federalState, categories, entries } = input;
   const stateName = getFederalStateName(federalState);
   const yearHolidays = getPublicHolidaysList(options.year, federalState);
+  const showSchoolHolidays = options.includeSchoolHolidays !== false;
+  const yearSchoolHolidays = showSchoolHolidays
+    ? getSchoolHolidaysList(options.year, federalState)
+    : [];
 
   let curY = drawPageHeader(
     doc,
@@ -786,8 +910,8 @@ function renderSelfYearPdf(
   const monthColW = 24;
   const statColW = options.includeStats ? 28 : 0;
   const dayColW = (CONTENT_W - monthColW - statColW) / 31;
-  const headerH = 6.8;
-  const rowH = 8.4;
+  const headerH = 6.5;
+  const rowH = showSchoolHolidays ? 7.8 : 8.4;
 
   // Header row (Monat | 1..31 | Monat)
   doc.setFillColor(241, 245, 249);
@@ -844,6 +968,7 @@ function renderSelfYearPdf(
       const iso = formatIsoDate(options.year, m, d);
       const wknd = isWeekend(options.year, m, d);
       const hol = holidaysMap.has(iso);
+      const sf = schoolHolidaysMap ? schoolHolidaysMap.has(iso) : false;
       const wd = WEEKDAY_SHORT_DE[getWeekdayIndex(options.year, m, d)];
       const entry = entryMap.get(entryKey(selfPerson.id, iso));
       const cat = entry && entry.categoryId !== null ? catMap.get(entry.categoryId) : undefined;
@@ -852,6 +977,8 @@ function renderSelfYearPdf(
         doc.setFillColor(254, 226, 226);
       } else if (wknd) {
         doc.setFillColor(236, 239, 244);
+      } else if (sf) {
+        doc.setFillColor(254, 249, 224);
       } else {
         doc.setFillColor(255, 255, 255);
       }
@@ -861,15 +988,18 @@ function renderSelfYearPdf(
       if (hol) {
         doc.setFillColor(220, 38, 38);
         doc.rect(x, y, dayColW, 0.75, 'F');
+      } else if (sf) {
+        doc.setFillColor(245, 158, 11);
+        doc.rect(x, y, dayColW, 0.7, 'F');
       }
 
       if (cat) {
         const isHalf = isHalfDayEntry(entry);
         setRgbFill(doc, cat.color);
-        doc.roundedRect(x + 0.5, y + 1.2, dayColW - 1.0, rowH - 2.4, 0.8, 0.8, 'F');
+        doc.roundedRect(x + 0.5, y + 1.1, dayColW - 1.0, rowH - 2.2, 0.8, 0.8, 'F');
         setRgbText(doc, getContrastTextColor(cat.color));
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(isHalf ? 5.7 : 6.2);
+        doc.setFontSize(isHalf ? 5.6 : 6.1);
         const codeLabel = isHalf ? `${cat.shortCode}\u00BD` : cat.shortCode;
         doc.text(fitText(doc, codeLabel, dayColW - 1.0), x + dayColW / 2, y + rowH / 2 + 1.0, {
           align: 'center',
@@ -884,6 +1014,11 @@ function renderSelfYearPdf(
         doc.setFontSize(5.0);
         doc.setTextColor(148, 163, 184);
         doc.text(wd, x + dayColW / 2, y + rowH / 2 + 0.9, { align: 'center' });
+      } else if (sf) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(4.9);
+        doc.setTextColor(180, 83, 9);
+        doc.text('SF', x + dayColW / 2, y + rowH / 2 + 0.9, { align: 'center' });
       }
 
       if (entry && entry.note.trim().length > 0) {
@@ -953,13 +1088,23 @@ function renderSelfYearPdf(
     curY += 8.4;
   }
 
-  curY = drawLegend(doc, categories, curY);
+  curY = drawLegend(doc, categories, curY, showSchoolHolidays);
 
   if (options.includeHolidaysList) {
     curY = drawHolidayMultiColumn(
       doc,
       yearHolidays,
       `Gesetzliche Feiertage ${options.year} - ${stateName} (${federalState})`,
+      curY
+    );
+  }
+
+  if (showSchoolHolidays) {
+    curY = drawSchoolHolidayLine(
+      doc,
+      yearSchoolHolidays,
+      options.year,
+      `Schulferien ${options.year} (${federalState})`,
       curY
     );
   }
@@ -1014,11 +1159,16 @@ function renderTeamYearPdf(
   entryMap: Map<string, Entry>,
   catMap: Map<number, Category>,
   holidaysMap: Map<string, HolidayInfo>,
+  schoolHolidaysMap: Map<string, SchoolHolidayPeriod> | null,
   createdLabel: string
 ): void {
   const { options, federalState, people, categories, entries } = input;
   const stateName = getFederalStateName(federalState);
   const yearHolidays = getPublicHolidaysList(options.year, federalState);
+  const showSchoolHolidays = options.includeSchoolHolidays !== false;
+  const yearSchoolHolidays = showSchoolHolidays
+    ? getSchoolHolidaysList(options.year, federalState)
+    : [];
 
   // Auto-pack months per A4 landscape page depending on team size
   const monthsPerPage = people.length <= 5 ? 3 : people.length <= 10 ? 2 : 1;
@@ -1048,17 +1198,28 @@ function renderTeamYearPdf(
       doc.setTextColor(29, 78, 216);
       doc.text(toPdfSafeText(`${MONTH_NAMES_DE[m - 1]} ${options.year}`), MARGIN_X, curY + 3.2);
 
-      // Inline month holidays on right side of month sub-heading
+      // Inline month holidays & school holidays on right side of month sub-heading
       const mHols = getPublicHolidaysForMonth(options.year, m, federalState);
+      const mSchoolHols = showSchoolHolidays
+        ? getSchoolHolidaysForMonth(options.year, m, federalState)
+        : [];
+      const infoParts: string[] = [];
       if (mHols.length > 0) {
+        infoParts.push(
+          `Feiertage: ${mHols.map((h) => `${formatGermanShortDate(h.date)} ${h.name}`).join(' \u00B7 ')}`
+        );
+      }
+      if (mSchoolHols.length > 0) {
+        infoParts.push(
+          `Ferien: ${mSchoolHols.map((sf) => `${formatSchoolHolidayRange(sf, options.year)} ${sf.name}`).join(' \u00B7 ')}`
+        );
+      }
+      if (infoParts.length > 0) {
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.5);
-        doc.setTextColor(185, 28, 28);
-        const holSummary = mHols
-          .map((h) => `${formatGermanShortDate(h.date)} ${h.name}`)
-          .join(' \u00B7 ');
+        doc.setFontSize(6.3);
+        doc.setTextColor(mHols.length > 0 ? 185 : 180, mHols.length > 0 ? 28 : 83, mHols.length > 0 ? 28 : 9);
         doc.text(
-          fitText(doc, `Feiertage: ${holSummary}`, CONTENT_W - 44),
+          fitText(doc, infoParts.join('  |  '), CONTENT_W - 44),
           PAGE_W - MARGIN_X,
           curY + 3.1,
           { align: 'right' }
@@ -1075,6 +1236,7 @@ function renderTeamYearPdf(
         entryMap,
         catMap,
         holidaysMap,
+        schoolHolidaysMap,
         options.includeStats,
         curY,
         rowH,
@@ -1087,16 +1249,18 @@ function renderTeamYearPdf(
 
     // Legend at bottom of every page
     if (curY < MAX_Y - 7) {
-      drawLegend(doc, categories, Math.max(curY, MAX_Y - 10));
+      drawLegend(doc, categories, Math.max(curY, MAX_Y - 10), showSchoolHolidays);
     }
   }
 
-  // Final compact Yearly Statistics & Holidays Overview page
-  if (options.includeStats || options.includeHolidaysList) {
+  // Final compact Yearly Statistics, Holidays & School Holidays Overview page
+  if (options.includeStats || options.includeHolidaysList || showSchoolHolidays) {
     doc.addPage('a4', 'landscape');
     let curY = drawPageHeader(
       doc,
-      `Jahresstatistik & Feiertage ${options.year}`,
+      showSchoolHolidays
+        ? `Jahresstatistik, Feiertage & Schulferien ${options.year}`
+        : `Jahresstatistik & Feiertage ${options.year}`,
       `Bundesland: ${stateName} (${federalState}) \u00B7 Gesamtes Team`,
       createdLabel
     );
@@ -1208,13 +1372,23 @@ function renderTeamYearPdf(
       curY += tRowH + 6;
     }
 
-    curY = drawLegend(doc, categories, curY);
+    curY = drawLegend(doc, categories, curY, showSchoolHolidays);
 
     if (options.includeHolidaysList) {
-      drawHolidayMultiColumn(
+      curY = drawHolidayMultiColumn(
         doc,
         yearHolidays,
         `Gesetzliche Feiertage ${options.year} - ${stateName} (${federalState})`,
+        curY + 1
+      );
+    }
+
+    if (showSchoolHolidays) {
+      drawSchoolHolidayLine(
+        doc,
+        yearSchoolHolidays,
+        options.year,
+        `Schulferien ${options.year} (${federalState})`,
         curY + 1
       );
     }
@@ -1233,21 +1407,59 @@ export function generateA4LandscapePdf(input: PdfGenerationInput): PdfGeneration
   const entryMap = new Map(entries.map((e) => [entryKey(e.personId, e.date), e]));
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const holidaysMap = getPublicHolidaysMap(options.year, federalState);
+  const schoolHolidaysMap =
+    options.includeSchoolHolidays !== false
+      ? getSchoolHolidaysMap(options.year, federalState)
+      : null;
   const createdLabel = `Erstellt am ${formatGermanDate(getTodayIso())}`;
 
   const selfPerson = people.find((p) => p.isSelf) ?? people[0];
 
   if (options.scope === 'self' && selfPerson) {
     if (options.period === 'month') {
-      renderSelfMonthPdf(doc, selfPerson, input, entryMap, catMap, holidaysMap, createdLabel);
+      renderSelfMonthPdf(
+        doc,
+        selfPerson,
+        input,
+        entryMap,
+        catMap,
+        holidaysMap,
+        schoolHolidaysMap,
+        createdLabel
+      );
     } else {
-      renderSelfYearPdf(doc, selfPerson, input, entryMap, catMap, holidaysMap, createdLabel);
+      renderSelfYearPdf(
+        doc,
+        selfPerson,
+        input,
+        entryMap,
+        catMap,
+        holidaysMap,
+        schoolHolidaysMap,
+        createdLabel
+      );
     }
   } else {
     if (options.period === 'month') {
-      renderTeamMonthPdf(doc, input, entryMap, catMap, holidaysMap, createdLabel);
+      renderTeamMonthPdf(
+        doc,
+        input,
+        entryMap,
+        catMap,
+        holidaysMap,
+        schoolHolidaysMap,
+        createdLabel
+      );
     } else {
-      renderTeamYearPdf(doc, input, entryMap, catMap, holidaysMap, createdLabel);
+      renderTeamYearPdf(
+        doc,
+        input,
+        entryMap,
+        catMap,
+        holidaysMap,
+        schoolHolidaysMap,
+        createdLabel
+      );
     }
   }
 

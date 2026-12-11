@@ -35,6 +35,7 @@ export function openExportModal(initialTab: ExportModalTab = 'pdf'): void {
     month: store.state.month,
     includeStats: true,
     includeHolidaysList: true,
+    includeSchoolHolidays: true,
     includeNotes: true,
   };
 
@@ -199,6 +200,10 @@ export function openExportModal(initialTab: ExportModalTab = 'pdf'): void {
               <span>Feiertagsverzeichnis (${s.federalState})</span>
             </label>
             <label class="checkbox-row">
+              <input type="checkbox" data-pdf-opt="includeSchoolHolidays" ${pdfOptions.includeSchoolHolidays !== false ? 'checked' : ''} />
+              <span>Schulferien (${s.federalState}) anzeigen</span>
+            </label>
+            <label class="checkbox-row">
               <input type="checkbox" data-pdf-opt="includeNotes" ${pdfOptions.includeNotes ? 'checked' : ''} />
               <span>Tagesnotizen einschließen</span>
             </label>
@@ -233,6 +238,7 @@ export function openExportModal(initialTab: ExportModalTab = 'pdf'): void {
             const key = cb.dataset.pdfOpt as
               | 'includeStats'
               | 'includeHolidaysList'
+              | 'includeSchoolHolidays'
               | 'includeNotes';
             pdfOptions[key] = cb.checked;
             updatePdfPreview();
@@ -244,7 +250,7 @@ export function openExportModal(initialTab: ExportModalTab = 'pdf'): void {
       updatePdfPreview();
 
       footerEl.innerHTML = `
-        <span class="muted-note">Optimiert für <code>@page { size: A4 landscape; }</code> · inklusive Legende, Jahr, Bundesland & Feiertagen</span>
+        <span class="muted-note">Optimiert für <code>@page { size: A4 landscape; }</code> · inklusive Legende, Jahr, Bundesland, Feiertagen & Schulferien</span>
         <div class="btn-row">
           <button type="button" class="btn" data-footer-close>Abbrechen</button>
           <button type="button" class="btn" data-action="print">${ICONS.printer}<span>Drucken…</span></button>
