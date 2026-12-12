@@ -17,6 +17,7 @@ import {
 import { renderMonthView } from './components/monthView';
 import { closeNotePopover } from './components/notePopover';
 import { openLeaveRequestsModal } from './components/requestsModal';
+import { openTeamGroupModal } from './components/teamGroupModal';
 import { openSearchModal } from './components/searchModal';
 import { openSeriesModal } from './components/seriesModal';
 import { renderStatsView } from './components/statsPanel';
@@ -83,6 +84,7 @@ function renderApp(): void {
     onOpenSettings: openSettingsModal,
     onOpenCategories: openCategoriesModal,
     onOpenAdminUsers: openAdminUsersModal,
+    onOpenTeamGroup: openTeamGroupModal,
     onOpenRequests: openLeaveRequestsModal,
     onOpenAuditLog: openAuditLogModal,
     onOpenSearch: openSearchModal,

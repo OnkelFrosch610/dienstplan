@@ -9,6 +9,8 @@ import {
   exportUserPersonalData,
   gdprEraseUser,
   getSettings,
+  getTeamGroupOverview,
+  getUserManagedTeamIds,
   listAllCategories,
   listAllUsers,
   listAuditLogs,
@@ -21,8 +23,10 @@ import {
   listVacationAllowances,
   mapUserRow,
   runRetentionCleanup,
+  searchCandidateExactForTeam,
   seedDefaultCategoriesIfEmpty,
   setSetting,
+  syncPersonAdditionalTeams,
   upsertEntriesBatch,
   writeAuditLog,
   type DbUserRow,
@@ -45,7 +49,7 @@ export interface WorkerEnv {
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Background-Poll',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -72,13 +76,21 @@ async function readJsonBody<T>(request: Request): Promise<T> {
 }
 
 const USER_SELECT_SQL = `
-  SELECT u.id, u.username, u.password_hash, u.role, u.person_id, p.name as person_name,
+  SELECT u.id, u.username, COALESCE(u.email, '') as email, u.password_hash, u.role, u.person_id, p.name as person_name,
          COALESCE(u.team_id, p.team_id) as team_id, t.name as team_name,
-         u.visibility, u.can_edit_self, u.must_change_password, u.is_active, u.created_at
+         u.visibility, u.can_edit_self, COALESCE(u.can_manage_team, 0) as can_manage_team,
+         u.must_change_password, u.is_active, u.created_at
   FROM users u
   LEFT JOIN people p ON p.id = u.person_id
   LEFT JOIN teams t ON t.id = COALESCE(u.team_id, p.team_id)
 `;
+
+function parseSqliteUtcMs(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const iso = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? null : ms;
+}
 
 async function authenticateRequest(request: Request, db: D1Database): Promise<CloudUser | null> {
   const authHeader = request.headers.get('Authorization') ?? '';
@@ -89,9 +101,11 @@ async function authenticateRequest(request: Request, db: D1Database): Promise<Cl
   const tokenHash = await hashSessionToken(rawToken);
   const row = await db
     .prepare(
-      `SELECT u.id, u.username, u.password_hash, u.role, u.person_id, p.name as person_name,
+      `SELECT u.id, u.username, COALESCE(u.email, '') as email, u.password_hash, u.role, u.person_id, p.name as person_name,
               COALESCE(u.team_id, p.team_id) as team_id, t.name as team_name,
-              u.visibility, u.can_edit_self, u.must_change_password, u.is_active, u.created_at
+              u.visibility, u.can_edit_self, COALESCE(u.can_manage_team, 0) as can_manage_team,
+              u.must_change_password, u.is_active, u.created_at,
+              COALESCE(NULLIF(s.last_activity_at, ''), s.created_at) as session_last_activity
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN people p ON p.id = u.person_id
@@ -99,10 +113,44 @@ async function authenticateRequest(request: Request, db: D1Database): Promise<Cl
        WHERE s.token_hash = ? AND s.expires_at > datetime('now') AND u.is_active = 1`
     )
     .bind(tokenHash)
-    .first<DbUserRow>();
+    .first<DbUserRow & { session_last_activity?: string }>();
 
   if (!row) return null;
-  return mapUserRow(row);
+
+  // Server-side automatic inactivity session timeout (default 30 min; 0 = disabled)
+  const timeoutSetting = await db
+    .prepare("SELECT value FROM settings WHERE key = 'session_timeout_minutes'")
+    .first<{ value: string }>();
+  const timeoutMinutes =
+    timeoutSetting !== null && timeoutSetting !== undefined
+      ? Number(timeoutSetting.value)
+      : 30;
+  if (Number.isFinite(timeoutMinutes) && timeoutMinutes > 0) {
+    const lastMs = parseSqliteUtcMs(row.session_last_activity);
+    if (lastMs !== null && Date.now() - lastMs > timeoutMinutes * 60_000) {
+      await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
+      return null;
+    }
+  }
+
+  // Refresh server-side activity timestamp ONLY on real user requests (not silent background polls)
+  if (request.headers.get('X-Background-Poll') !== '1') {
+    await db
+      .prepare("UPDATE sessions SET last_activity_at = datetime('now') WHERE token_hash = ?")
+      .bind(tokenHash)
+      .run();
+  }
+
+  let additionalTeamIds: number[] = [];
+  if (row.person_id !== null && row.person_id !== undefined) {
+    const extraRes = await db
+      .prepare('SELECT team_id FROM person_teams WHERE person_id = ? ORDER BY team_id ASC')
+      .bind(Number(row.person_id))
+      .all<{ team_id: number }>();
+    additionalTeamIds = (extraRes.results ?? []).map((r) => Number(r.team_id));
+  }
+
+  return mapUserRow(row, additionalTeamIds);
 }
 
 async function createSessionForUser(db: D1Database, userId: number): Promise<string> {
@@ -110,12 +158,104 @@ async function createSessionForUser(db: D1Database, userId: number): Promise<str
   const tokenHash = await hashSessionToken(rawToken);
   await db
     .prepare(
-      `INSERT INTO sessions (token_hash, user_id, expires_at)
-       VALUES (?, ?, datetime('now', '+30 days'))`
+      `INSERT INTO sessions (token_hash, user_id, expires_at, last_activity_at)
+       VALUES (?, ?, datetime('now', '+30 days'), datetime('now'))`
     )
     .bind(tokenHash, userId)
     .run();
   return rawToken;
+}
+
+function formatApproverLabel(user: CloudUser): string {
+  const name = (user.personName ?? '').trim();
+  if (!name) return `@${user.username}`;
+  const parts = name.split(/\s+/).filter(Boolean);
+  const initials =
+    parts.length >= 2
+      ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+      : name.slice(0, 2).toUpperCase();
+  return `${name} (${initials})`;
+}
+
+async function computeLeaveRouting(
+  db: D1Database,
+  targetPersonId: number,
+  actingUser: CloudUser
+): Promise<{
+  teamId: number | null;
+  teamName: string | null;
+  routingTarget: 'teamlead' | 'admin';
+  noTeamleadWarning: string | null;
+}> {
+  const personRow = await db
+    .prepare(
+      `SELECT p.team_id, t.name as team_name, u.id as linked_user_id, u.role as linked_role
+       FROM people p
+       LEFT JOIN teams t ON t.id = p.team_id
+       LEFT JOIN users u ON u.person_id = p.id
+       WHERE p.id = ?`
+    )
+    .bind(targetPersonId)
+    .first<{
+      team_id: number | null;
+      team_name: string | null;
+      linked_user_id: number | null;
+      linked_role: UserRole | null;
+    }>();
+
+  const teamId = personRow?.team_id !== null && personRow?.team_id !== undefined ? Number(personRow.team_id) : null;
+  const teamName = personRow?.team_name ?? null;
+  const targetUserId = personRow?.linked_user_id !== null && personRow?.linked_user_id !== undefined ? Number(personRow.linked_user_id) : actingUser.id;
+  const isTargetTeamlead = personRow?.linked_role === 'teamlead' || (actingUser.role === 'teamlead' && actingUser.personId === targetPersonId);
+
+  if (teamId === null) {
+    return {
+      teamId: null,
+      teamName: null,
+      routingTarget: 'admin',
+      noTeamleadWarning: null,
+    };
+  }
+
+  if (isTargetTeamlead) {
+    // Teamlead's own request: route to another teamlead (Stellvertretung) in the same group, else to Admin!
+    const deputyRow = await db
+      .prepare(
+        `SELECT COUNT(*) as cnt
+         FROM users
+         WHERE role = 'teamlead' AND is_active = 1 AND team_id = ? AND id != ?`
+      )
+      .bind(teamId, targetUserId)
+      .first<{ cnt: number }>();
+    const hasDeputy = Number(deputyRow?.cnt ?? 0) > 0;
+    return {
+      teamId,
+      teamName,
+      routingTarget: hasDeputy ? 'teamlead' : 'admin',
+      noTeamleadWarning: null,
+    };
+  }
+
+  // Regular member of a group: route EXCLUSIVELY to the group's teamlead(s) — NOT the IT-Admin!
+  const leadRow = await db
+    .prepare(
+      `SELECT COUNT(*) as cnt
+       FROM users
+       WHERE role = 'teamlead' AND is_active = 1 AND team_id = ?`
+    )
+    .bind(teamId)
+    .first<{ cnt: number }>();
+  const activeLeads = Number(leadRow?.cnt ?? 0);
+
+  return {
+    teamId,
+    teamName,
+    routingTarget: 'teamlead',
+    noTeamleadWarning:
+      activeLeads === 0
+        ? `Hinweis: Deiner Gruppe „${teamName ?? 'Gruppe'}“ ist aktuell noch keine Teamleitung zugewiesen. Dein Antrag wurde als GU vorgemerkt und erscheint automatisch bei der Teamleitung, sobald eine zugewiesen wird.`
+        : null,
+  };
 }
 
 function validateUsername(raw: string): string {
@@ -322,6 +462,7 @@ async function handleApi(
     await setSetting(db, 'company_name', companyName);
     await setSetting(db, 'federal_state', federalState);
     await setSetting(db, 'retention_months', '36');
+    await setSetting(db, 'session_timeout_minutes', '30');
     await setSetting(db, 'privacy_notice', DEFAULT_PRIVACY_NOTICE);
 
     // Create default initial team
@@ -505,6 +646,7 @@ async function handleApi(
         ...settings,
         privacy_notice: settings.privacy_notice || DEFAULT_PRIVACY_NOTICE,
         retention_months: settings.retention_months ?? '36',
+        session_timeout_minutes: settings.session_timeout_minutes ?? '30',
       },
       teams,
       people,
@@ -696,15 +838,18 @@ async function handleApi(
     const employeeNote = (body.note ?? '').trim().slice(0, 300);
     const startDate = uniqueDates[0];
     const endDate = uniqueDates[uniqueDates.length - 1];
+    const routing = await computeLeaveRouting(db, targetPersonId, user);
 
     const res = await db
       .prepare(
-        `INSERT INTO leave_requests (person_id, requested_by_user_id, start_date, end_date, dates_json, day_count, request_type, half_day, status, employee_note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+        `INSERT INTO leave_requests (person_id, requested_by_user_id, team_id, routing_target, request_kind, start_date, end_date, dates_json, day_count, request_type, half_day, status, employee_note)
+         VALUES (?, ?, ?, ?, 'leave', ?, ?, ?, ?, ?, ?, 'pending', ?)`
       )
       .bind(
         targetPersonId,
         user.id,
+        routing.teamId,
+        routing.routingTarget,
         startDate,
         endDate,
         JSON.stringify(uniqueDates),
@@ -747,11 +892,113 @@ async function handleApi(
       `${requestType === 'SU' ? 'Sonderurlaub' : 'Urlaub'} beantragt: ${rangeLabel} (${String(dayCount).replace('.', ',')} ${dayCount === 1 ? 'Tag' : 'Tage'})`,
       targetPersonId,
       null,
-      { requestId: Number(res.meta.last_row_id), requestType, dayCount }
+      { requestId: Number(res.meta.last_row_id), requestType, dayCount, routingTarget: routing.routingTarget }
     );
 
     const requests = await listLeaveRequests(db, user);
-    return json({ id: Number(res.meta.last_row_id), requests }, 201);
+    return json(
+      {
+        id: Number(res.meta.last_row_id),
+        requests,
+        routingTarget: routing.routingTarget,
+        noTeamleadWarning: routing.noTeamleadWarning,
+      },
+      201
+    );
+  }
+
+  // Request cancellation (Storno anfragen) of an already approved vacation
+  const leaveReqCancelMatch = path.match(/^\/api\/leave-requests\/(\d+)\/request-cancel$/);
+  if (leaveReqCancelMatch && method === 'POST') {
+    const parentId = Number(leaveReqCancelMatch[1]);
+    const body = await readJsonBody<{ note?: string }>(request).catch(() => ({ note: '' }));
+    const parent = await db
+      .prepare(
+        `SELECT id, person_id, start_date, end_date, dates_json, day_count, request_type, half_day, status, COALESCE(request_kind, 'leave') as request_kind
+         FROM leave_requests WHERE id = ?`
+      )
+      .bind(parentId)
+      .first<{
+        id: number;
+        person_id: number;
+        start_date: string;
+        end_date: string;
+        dates_json: string;
+        day_count: number;
+        request_type: string;
+        half_day: number;
+        status: string;
+        request_kind: string;
+      }>();
+
+    if (!parent) return errJson('Genehmigter Antrag nicht gefunden.', 404);
+    const personId = Number(parent.person_id);
+    const allowed = await canUserAccessPerson(db, user, personId);
+    if (!allowed) {
+      return errJson('Du darfst für diesen Antrag kein Storno anfragen.', 403);
+    }
+    if (parent.status !== 'approved' || parent.request_kind !== 'leave') {
+      return errJson('Storno kann nur für genehmigte Urlaubsanträge angefragt werden.', 409);
+    }
+
+    const dup = await db
+      .prepare(
+        "SELECT id FROM leave_requests WHERE parent_request_id = ? AND request_kind = 'cancel' AND status = 'pending'"
+      )
+      .bind(parentId)
+      .first<{ id: number }>();
+    if (dup) {
+      return errJson('Für diesen Urlaub liegt bereits eine offene Storno-Anfrage vor.', 409);
+    }
+
+    const routing = await computeLeaveRouting(db, personId, user);
+    const employeeNote = (body.note ?? '').trim().slice(0, 300);
+
+    const res = await db
+      .prepare(
+        `INSERT INTO leave_requests (person_id, requested_by_user_id, team_id, routing_target, request_kind, parent_request_id, start_date, end_date, dates_json, day_count, request_type, half_day, status, employee_note)
+         VALUES (?, ?, ?, ?, 'cancel', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+      )
+      .bind(
+        personId,
+        user.id,
+        routing.teamId,
+        routing.routingTarget,
+        parentId,
+        parent.start_date,
+        parent.end_date,
+        parent.dates_json,
+        parent.day_count,
+        parent.request_type,
+        parent.half_day,
+        employeeNote
+      )
+      .run();
+
+    const rangeLabel =
+      parent.start_date === parent.end_date
+        ? formatDateDeShort(parent.start_date)
+        : `${formatDateDeShort(parent.start_date)} – ${formatDateDeShort(parent.end_date)}`;
+    await writeAuditLog(
+      db,
+      user,
+      'leave_request.cancel_request',
+      `Storno angefragt für genehmigten Urlaub #${parentId} (${rangeLabel})`,
+      personId,
+      null,
+      { requestId: Number(res.meta.last_row_id), parentRequestId: parentId }
+    );
+
+    const requests = await listLeaveRequests(db, user);
+    return json(
+      {
+        id: Number(res.meta.last_row_id),
+        requests,
+        routingTarget: routing.routingTarget,
+        noTeamleadWarning: routing.noTeamleadWarning,
+      },
+      201
+    );
   }
 
   const leaveDecideMatch = path.match(/^\/api\/leave-requests\/(\d+)\/decide$/);
@@ -769,12 +1016,24 @@ async function handleApi(
 
     const row = await db
       .prepare(
-        'SELECT id, person_id, start_date, end_date, dates_json, day_count, request_type, half_day, status FROM leave_requests WHERE id = ?'
+        `SELECT lr.id, lr.person_id, lr.requested_by_user_id, COALESCE(lr.team_id, p.team_id) as team_id,
+                COALESCE(lr.routing_target, 'teamlead') as routing_target,
+                COALESCE(lr.request_kind, 'leave') as request_kind,
+                lr.parent_request_id,
+                lr.start_date, lr.end_date, lr.dates_json, lr.day_count, lr.request_type, lr.half_day, lr.status
+         FROM leave_requests lr
+         LEFT JOIN people p ON p.id = lr.person_id
+         WHERE lr.id = ?`
       )
       .bind(reqId)
       .first<{
         id: number;
         person_id: number;
+        requested_by_user_id: number;
+        team_id: number | null;
+        routing_target: string;
+        request_kind: string;
+        parent_request_id: number | null;
         start_date: string;
         end_date: string;
         dates_json: string;
@@ -786,10 +1045,29 @@ async function handleApi(
 
     if (!row) return errJson('Antrag nicht gefunden.', 404);
     const personId = Number(row.person_id);
+
+    // Block self-approval for teamleads (must be decided by deputy teamlead or Admin)
+    if (
+      user.role === 'teamlead' &&
+      (Number(row.requested_by_user_id) === user.id ||
+        (user.personId !== null && personId === user.personId))
+    ) {
+      return errJson(
+        'Selbst-Genehmigung nicht erlaubt: Eigene Urlaubsanträge müssen durch eine Stellvertretung deiner Gruppe oder den Administrator entschieden werden.',
+        403
+      );
+    }
+
     if (user.role === 'teamlead') {
-      const allowed = await canUserAccessPerson(db, user, personId);
-      if (!allowed) {
-        return errJson('Du darfst nur Anträge deines eigenen Teams entscheiden.', 403);
+      const managedTeams = new Set(getUserManagedTeamIds(user));
+      const inOwnGroup =
+        (row.team_id !== null && managedTeams.has(Number(row.team_id))) ||
+        (await canUserAccessPerson(db, user, personId));
+      if (!inOwnGroup) {
+        return errJson('Du darfst nur Anträge deiner eigenen Gruppe entscheiden.', 403);
+      }
+      if (row.routing_target === 'admin') {
+        return errJson('Dieser Antrag wurde direkt an den Administrator weitergeleitet.', 403);
       }
     }
     if (row.status !== 'pending') {
@@ -797,6 +1075,7 @@ async function handleApi(
     }
 
     const adminNote = (body.adminNote ?? '').trim().slice(0, 300);
+    const approverLabel = formatApproverLabel(user);
     let dates: string[] = [];
     try {
       const parsed = JSON.parse(row.dates_json);
@@ -808,16 +1087,42 @@ async function handleApi(
     await db
       .prepare(
         `UPDATE leave_requests
-         SET status = ?, admin_note = ?, decided_by_user_id = ?, decided_at = datetime('now')
+         SET status = ?, admin_note = ?, decided_by_user_id = ?, decided_by_name = ?, decided_at = datetime('now')
          WHERE id = ?`
       )
-      .bind(body.decision, adminNote, user.id, reqId)
+      .bind(body.decision, adminNote, user.id, approverLabel, reqId)
       .run();
 
     const allCats = await listAllCategories(db);
     const halfDay = Number(row.half_day) === 1;
+    const isCancelRequest = row.request_kind === 'cancel';
 
-    if (body.decision === 'approved') {
+    if (isCancelRequest) {
+      if (body.decision === 'approved') {
+        if (row.parent_request_id) {
+          await db
+            .prepare("UPDATE leave_requests SET status = 'cancelled' WHERE id = ?")
+            .bind(Number(row.parent_request_id))
+            .run();
+        }
+        if (dates.length > 0) {
+          await upsertEntriesBatch(
+            db,
+            dates.map((d) => ({
+              personId,
+              date: d,
+              categoryId: null,
+              note: '',
+              approvedByName: '',
+              approvalNote: '',
+              approvedRequestId: null,
+            })),
+            user,
+            { bypassApprovedLock: true }
+          );
+        }
+      }
+    } else if (body.decision === 'approved') {
       const approvedCat =
         row.request_type === 'SU'
           ? findCategoryByCode(allCats, ['SU'])
@@ -830,8 +1135,12 @@ async function handleApi(
             date: d,
             categoryId: approvedCat.id,
             dayFraction: halfDay ? 0.5 : 1,
+            approvedByName: approverLabel,
+            approvalNote: adminNote,
+            approvedRequestId: reqId,
           })),
-          user
+          user,
+          { bypassApprovedLock: true }
         );
       }
       if (row.request_type === 'SU' && dates.length > 0) {
@@ -866,7 +1175,7 @@ async function handleApi(
           }
         }
         if (clearItems.length > 0) {
-          await upsertEntriesBatch(db, clearItems, user);
+          await upsertEntriesBatch(db, clearItems, user, { bypassApprovedLock: true });
         }
       }
     }
@@ -875,15 +1184,21 @@ async function handleApi(
       row.start_date === row.end_date
         ? formatDateDeShort(row.start_date)
         : `${formatDateDeShort(row.start_date)} – ${formatDateDeShort(row.end_date)}`;
-    await writeAuditLog(
-      db,
-      user,
-      body.decision === 'approved' ? 'leave_request.approve' : 'leave_request.reject',
-      `Antrag #${reqId} (${rangeLabel}) ${body.decision === 'approved' ? 'genehmigt' : 'abgelehnt'}`,
-      personId,
-      null,
-      { requestId: reqId, decision: body.decision }
-    );
+    const auditAction = isCancelRequest
+      ? body.decision === 'approved'
+        ? 'leave_request.cancel_approve'
+        : 'leave_request.cancel_reject'
+      : body.decision === 'approved'
+      ? 'leave_request.approve'
+      : 'leave_request.reject';
+    const auditSummary = isCancelRequest
+      ? `Storno-Anfrage #${reqId} (${rangeLabel}) ${body.decision === 'approved' ? 'genehmigt' : 'abgelehnt'}`
+      : `Antrag #${reqId} (${rangeLabel}) ${body.decision === 'approved' ? 'genehmigt' : 'abgelehnt'}`;
+    await writeAuditLog(db, user, auditAction, auditSummary, personId, null, {
+      requestId: reqId,
+      decision: body.decision,
+      requestKind: row.request_kind,
+    });
 
     const requests = await listLeaveRequests(db, user);
     return json({ ok: true, requests });
@@ -975,6 +1290,142 @@ async function handleApi(
     return json(await listTeamsForUser(db, user));
   }
 
+  // ---------- Delegated Teamlead Group Management (DSGVO-safe) ----------
+  if (path === '/api/teamlead/group' && method === 'GET') {
+    if (user.role !== 'teamlead' && user.role !== 'admin') {
+      return errJson('Keine Berechtigung für die Gruppenverwaltung.', 403);
+    }
+    if (user.role === 'teamlead' && (!user.canManageTeam || user.teamId === null)) {
+      return errJson('Dir wurde noch keine Berechtigung zur Verwaltung deiner Gruppe erteilt.', 403);
+    }
+    const requestedTeamId =
+      user.role === 'admin' && url.searchParams.get('teamId')
+        ? Number(url.searchParams.get('teamId'))
+        : user.teamId;
+    if (!requestedTeamId) {
+      return errJson('Keine Gruppe zugeordnet.', 400);
+    }
+    const overview = await getTeamGroupOverview(db, requestedTeamId);
+    if (!overview) return errJson('Gruppe nicht gefunden.', 404);
+    return json(overview);
+  }
+
+  if (path === '/api/teamlead/group/search' && method === 'GET') {
+    if (user.role !== 'teamlead' && user.role !== 'admin') {
+      return errJson('Keine Berechtigung.', 403);
+    }
+    if (user.role === 'teamlead' && (!user.canManageTeam || user.teamId === null)) {
+      return errJson('Keine Berechtigung zur Gruppenverwaltung.', 403);
+    }
+    const teamId = user.teamId;
+    if (!teamId) return errJson('Keine Gruppe zugeordnet.', 400);
+    const q = url.searchParams.get('q') ?? '';
+    const candidate = await searchCandidateExactForTeam(db, q, teamId);
+    return json({ candidate });
+  }
+
+  if (path === '/api/teamlead/group/members' && method === 'POST') {
+    if (user.role !== 'teamlead' || !user.canManageTeam || user.teamId === null) {
+      return errJson('Nur freigeschaltete Teamleitungen dürfen Mitglieder zur eigenen Gruppe hinzufügen.', 403);
+    }
+    const body = await readJsonBody<{ personId?: number; exactQuery?: string }>(request);
+    let targetPersonId = body.personId ? Number(body.personId) : null;
+    let verifiedViaExactSearch = false;
+
+    if (!targetPersonId && body.exactQuery) {
+      const found = await searchCandidateExactForTeam(db, body.exactQuery, user.teamId);
+      if (!found) {
+        return errJson('Kein passender Benutzer für diese exakte E-Mail-Adresse / diesen Benutzernamen gefunden.', 404);
+      }
+      targetPersonId = found.personId;
+      verifiedViaExactSearch = true;
+    }
+
+    if (!targetPersonId) {
+      return errJson('Bitte wähle einen Benutzer aus.', 400);
+    }
+
+    const personRow = await db
+      .prepare('SELECT id, name, team_id FROM people WHERE id = ?')
+      .bind(targetPersonId)
+      .first<{ id: number; name: string; team_id: number | null }>();
+    if (!personRow) return errJson('Person nicht gefunden.', 404);
+
+    // DSGVO safeguard: without exact email/username lookup, teamlead can ONLY add unassigned ("Ohne Gruppe") members!
+    if (personRow.team_id !== null && Number(personRow.team_id) !== user.teamId && !verifiedViaExactSearch) {
+      return errJson(
+        'DSGVO-Schutz: Personen aus anderen Gruppen können nur über die exakte E-Mail-Adresse hinzugefügt werden.',
+        403
+      );
+    }
+
+    if (personRow.team_id === null) {
+      // Unassigned -> assign directly as primary group (Hauptgruppe)
+      await db.batch([
+        db.prepare('UPDATE people SET team_id = ? WHERE id = ?').bind(user.teamId, targetPersonId),
+        db.prepare('UPDATE users SET team_id = ? WHERE person_id = ?').bind(user.teamId, targetPersonId),
+      ]);
+    } else if (Number(personRow.team_id) !== user.teamId) {
+      // Already has another Hauptgruppe -> add as secondary group membership so primary routing stays intact!
+      await db
+        .prepare('INSERT OR IGNORE INTO person_teams (person_id, team_id) VALUES (?, ?)')
+        .bind(targetPersonId, user.teamId)
+        .run();
+    }
+
+    await writeAuditLog(
+      db,
+      user,
+      'team.member_add',
+      `Mitglied „${personRow.name}“ zur Gruppe „${user.teamName ?? `#${user.teamId}`}“ hinzugefügt`,
+      targetPersonId,
+      personRow.name
+    );
+
+    const overview = await getTeamGroupOverview(db, user.teamId);
+    return json(overview);
+  }
+
+  const teamleadMemberDelMatch = path.match(/^\/api\/teamlead\/group\/members\/(\d+)$/);
+  if (teamleadMemberDelMatch && method === 'DELETE') {
+    if (user.role !== 'teamlead' || !user.canManageTeam || user.teamId === null) {
+      return errJson('Keine Berechtigung zur Gruppenverwaltung.', 403);
+    }
+    const targetPersonId = Number(teamleadMemberDelMatch[1]);
+    if (user.personId !== null && targetPersonId === user.personId) {
+      return errJson('Du kannst dich nicht selbst aus deiner eigenen Gruppe entfernen.', 400);
+    }
+    const personRow = await db
+      .prepare('SELECT id, name, team_id FROM people WHERE id = ?')
+      .bind(targetPersonId)
+      .first<{ id: number; name: string; team_id: number | null }>();
+    if (!personRow) return errJson('Person nicht gefunden.', 404);
+
+    if (personRow.team_id !== null && Number(personRow.team_id) === user.teamId) {
+      await db.batch([
+        db.prepare('UPDATE people SET team_id = NULL WHERE id = ?').bind(targetPersonId),
+        db.prepare('UPDATE users SET team_id = NULL WHERE person_id = ?').bind(targetPersonId),
+      ]);
+    } else {
+      await db
+        .prepare('DELETE FROM person_teams WHERE person_id = ? AND team_id = ?')
+        .bind(targetPersonId, user.teamId)
+        .run();
+    }
+
+    await writeAuditLog(
+      db,
+      user,
+      'team.member_remove',
+      `Mitglied „${personRow.name}“ aus Gruppe „${user.teamName ?? `#${user.teamId}`}“ entfernt`,
+      targetPersonId,
+      personRow.name
+    );
+
+    const overview = await getTeamGroupOverview(db, user.teamId);
+    return json(overview);
+  }
+
   if (path === '/api/admin/teams' && method === 'GET') {
     const denied = requireAdmin(user);
     if (denied) return denied;
@@ -1018,6 +1469,7 @@ async function handleApi(
     await db.batch([
       db.prepare('UPDATE users SET team_id = NULL WHERE team_id = ?').bind(id),
       db.prepare('UPDATE people SET team_id = NULL WHERE team_id = ?').bind(id),
+      db.prepare('DELETE FROM person_teams WHERE team_id = ?').bind(id),
       db.prepare('DELETE FROM teams WHERE id = ?').bind(id),
     ]);
     await writeAuditLog(db, user, 'team.delete', `Team #${id} gelöscht`);
@@ -1252,23 +1704,28 @@ async function handleApi(
     if (denied) return denied;
     const body = await readJsonBody<{
       username: string;
+      email?: string;
       password: string;
       displayName: string;
       jobRole?: string;
       role: UserRole;
       teamId?: number | null;
+      additionalTeamIds?: number[];
       visibility?: UserVisibility;
       canEditSelf?: boolean;
+      canManageTeam?: boolean;
       mustChangePassword?: boolean;
       personId?: number | null;
       defaultVacationDays?: number;
     }>(request);
 
     const username = validateUsername(body.username ?? '');
+    const email = (body.email ?? '').trim().toLowerCase().slice(0, 120);
     const password = validatePassword(body.password ?? '');
     const role = normalizeRole(body.role);
     const teamId = body.teamId ? Number(body.teamId) : null;
     const visibility = defaultVisibilityForRole(role);
+    const canManageTeam = role === 'teamlead' && Boolean(body.canManageTeam) ? 1 : 0;
 
     const existingUser = await db
       .prepare('SELECT id FROM users WHERE LOWER(username) = ?')
@@ -1304,20 +1761,26 @@ async function handleApi(
         .run();
     }
 
+    if (linkedPersonId !== null && Array.isArray(body.additionalTeamIds)) {
+      await syncPersonAdditionalTeams(db, linkedPersonId, teamId, body.additionalTeamIds);
+    }
+
     const passwordHash = await hashPassword(password);
     await db
       .prepare(
-        `INSERT INTO users (username, password_hash, role, person_id, team_id, visibility, can_edit_self, must_change_password, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        `INSERT INTO users (username, email, password_hash, role, person_id, team_id, visibility, can_edit_self, can_manage_team, must_change_password, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
       )
       .bind(
         username,
+        email,
         passwordHash,
         role,
         linkedPersonId,
         teamId,
         visibility,
         body.canEditSelf !== false ? 1 : 0,
+        canManageTeam,
         body.mustChangePassword !== false ? 1 : 0
       )
       .run();
@@ -1348,29 +1811,38 @@ async function handleApi(
     if (denied) return denied;
     const targetId = Number(adminUserMatch[1]);
     const body = await readJsonBody<{
+      email?: string;
       role?: UserRole;
       teamId?: number | null;
+      additionalTeamIds?: number[];
       visibility?: UserVisibility;
       canEditSelf?: boolean;
+      canManageTeam?: boolean;
       isActive?: boolean;
       personId?: number | null;
     }>(request);
 
     const existing = await db
-      .prepare('SELECT id, username, role, is_active, visibility, can_edit_self, person_id, team_id FROM users WHERE id = ?')
+      .prepare(
+        'SELECT id, username, COALESCE(email, \'\') as email, role, is_active, visibility, can_edit_self, COALESCE(can_manage_team, 0) as can_manage_team, person_id, team_id FROM users WHERE id = ?'
+      )
       .bind(targetId)
       .first<{
         id: number;
         username: string;
+        email: string;
         role: UserRole;
         is_active: number;
         visibility: UserVisibility;
         can_edit_self: number;
+        can_manage_team: number;
         person_id: number | null;
         team_id: number | null;
       }>();
     if (!existing) return errJson('Benutzer nicht gefunden.', 404);
 
+    const nextEmail =
+      body.email !== undefined ? body.email.trim().toLowerCase().slice(0, 120) : existing.email;
     const nextRole: UserRole =
       body.role === 'admin' || body.role === 'teamlead' || body.role === 'user'
         ? body.role
@@ -1379,6 +1851,14 @@ async function handleApi(
     const nextVisibility = defaultVisibilityForRole(nextRole);
     const nextCanEdit =
       body.canEditSelf !== undefined ? (body.canEditSelf ? 1 : 0) : existing.can_edit_self;
+    const nextCanManageTeam =
+      nextRole !== 'teamlead'
+        ? 0
+        : body.canManageTeam !== undefined
+        ? body.canManageTeam
+          ? 1
+          : 0
+        : existing.can_manage_team;
     const nextPersonId = body.personId !== undefined ? body.personId : existing.person_id;
     const nextTeamId =
       body.teamId !== undefined
@@ -1397,15 +1877,31 @@ async function handleApi(
     const stmts: D1PreparedStatement[] = [
       db
         .prepare(
-          'UPDATE users SET role = ?, team_id = ?, visibility = ?, can_edit_self = ?, is_active = ?, person_id = ? WHERE id = ?'
+          'UPDATE users SET email = ?, role = ?, team_id = ?, visibility = ?, can_edit_self = ?, can_manage_team = ?, is_active = ?, person_id = ? WHERE id = ?'
         )
-        .bind(nextRole, nextTeamId, nextVisibility, nextCanEdit, nextActive, nextPersonId, targetId),
+        .bind(
+          nextEmail,
+          nextRole,
+          nextTeamId,
+          nextVisibility,
+          nextCanEdit,
+          nextCanManageTeam,
+          nextActive,
+          nextPersonId,
+          targetId
+        ),
     ];
 
     if (nextPersonId !== null) {
       stmts.push(
         db.prepare('UPDATE people SET team_id = ? WHERE id = ?').bind(nextTeamId, nextPersonId)
       );
+      // Remove primary team from secondary person_teams if it became primary
+      if (nextTeamId !== null) {
+        stmts.push(
+          db.prepare('DELETE FROM person_teams WHERE person_id = ? AND team_id = ?').bind(nextPersonId, nextTeamId)
+        );
+      }
     }
 
     if (nextActive === 0) {
@@ -1414,11 +1910,15 @@ async function handleApi(
 
     await db.batch(stmts);
 
+    if (nextPersonId !== null && Array.isArray(body.additionalTeamIds)) {
+      await syncPersonAdditionalTeams(db, nextPersonId, nextTeamId, body.additionalTeamIds);
+    }
+
     await writeAuditLog(
       db,
       user,
       'user.update',
-      `Benutzer @${existing.username} aktualisiert (Rolle: ${nextRole}, Team: ${nextTeamId ?? 'Keins'}, Aktiv: ${nextActive === 1 ? 'Ja' : 'Nein'})`,
+      `Benutzer @${existing.username} aktualisiert (Rolle: ${nextRole}, Team: ${nextTeamId ?? 'Keins'}, Gruppenverw.: ${nextCanManageTeam === 1 ? 'Ja' : 'Nein'}, Aktiv: ${nextActive === 1 ? 'Ja' : 'Nein'})`,
       nextPersonId
     );
 

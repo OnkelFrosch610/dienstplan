@@ -100,6 +100,12 @@ class AppStore {
   private toastCounter = 0;
   private toastTimer: number | null = null;
   private cloudPollTimer: number | null = null;
+  private inactivityCheckTimer: number | null = null;
+  private lastActivityAt = Date.now();
+  private activityListenersBound = false;
+  private onUserActivity = () => {
+    this.lastActivityAt = Date.now();
+  };
 
   public state: StoreState;
 
@@ -264,7 +270,46 @@ class AppStore {
     this.applyTheme(this.state.theme);
     this.state.loading = false;
     this.startCloudPolling();
+    this.startInactivityMonitor();
     this.emit();
+  }
+
+  private startInactivityMonitor(): void {
+    this.lastActivityAt = Date.now();
+    if (!this.activityListenersBound && typeof window !== 'undefined') {
+      this.activityListenersBound = true;
+      const events: Array<keyof WindowEventMap> = [
+        'pointerdown',
+        'keydown',
+        'touchstart',
+        'wheel',
+      ];
+      for (const ev of events) {
+        window.addEventListener(ev, this.onUserActivity, { passive: true });
+      }
+    }
+    if (this.inactivityCheckTimer !== null) {
+      window.clearInterval(this.inactivityCheckTimer);
+    }
+    this.inactivityCheckTimer = window.setInterval(() => {
+      if (this.state.appMode !== 'company' || this.state.authScreen !== 'none') return;
+      const raw = this.state.settings.session_timeout_minutes ?? '30';
+      const minutes = Number(raw);
+      if (!Number.isFinite(minutes) || minutes <= 0) return;
+      if (Date.now() - this.lastActivityAt >= minutes * 60_000) {
+        this.stopInactivityMonitor();
+        void this.logoutCloud(
+          `Automatisch abgemeldet nach ${minutes} Minuten Inaktivität (Datenschutz).`
+        );
+      }
+    }, 15_000);
+  }
+
+  private stopInactivityMonitor(): void {
+    if (this.inactivityCheckTimer !== null) {
+      window.clearInterval(this.inactivityCheckTimer);
+      this.inactivityCheckTimer = null;
+    }
   }
 
   private startCloudPolling(): void {
@@ -279,7 +324,7 @@ class AppStore {
       ) {
         return;
       }
-      void this.refreshCloudSilent();
+      void this.refreshCloudSilent({ backgroundPoll: true });
     }, 20_000);
   }
 
@@ -290,10 +335,10 @@ class AppStore {
     }
   }
 
-  async refreshCloudSilent(): Promise<void> {
+  async refreshCloudSilent(options: { backgroundPoll?: boolean } = {}): Promise<void> {
     if (this.state.appMode !== 'company' || !getSavedCloudToken()) return;
     try {
-      const payload = await api.getCloudBootstrap(this.state.year);
+      const payload = await api.getCloudBootstrap(this.state.year, options);
       this.state.companyName = payload.companyName;
       this.state.cloudUser = payload.user;
       this.state.pendingLeaveRequestsCount = payload.pendingLeaveRequestsCount ?? 0;
@@ -320,6 +365,7 @@ class AppStore {
 
   private handleSessionExpired(): void {
     this.stopCloudPolling();
+    this.stopInactivityMonitor();
     saveCloudToken(null);
     this.state.cloudUser = null;
     this.state.authScreen = 'company_login';
@@ -339,6 +385,12 @@ class AppStore {
 
   isTeamlead(): boolean {
     return this.state.appMode === 'company' && this.state.cloudUser?.role === 'teamlead';
+  }
+
+  canManageOwnGroup(): boolean {
+    if (this.state.appMode !== 'company') return false;
+    const u = this.state.cloudUser;
+    return Boolean(u && u.role === 'teamlead' && u.canManageTeam && u.teamId !== null);
   }
 
   canManageTeamData(): boolean {
@@ -363,7 +415,15 @@ class AppStore {
     if (u.role === 'teamlead') {
       if (u.personId !== null && u.personId === personId) return true;
       const target = this.state.people.find((p) => p.id === personId);
-      return Boolean(target && u.teamId !== null && target.teamId === u.teamId);
+      if (!target) return false;
+      const myTeams = new Set<number>([
+        ...(u.teamId !== null ? [u.teamId] : []),
+        ...(u.additionalTeamIds ?? []),
+      ]);
+      if (target.teamId !== null && target.teamId !== undefined && myTeams.has(target.teamId)) {
+        return true;
+      }
+      return Boolean(target.additionalTeamIds?.some((tid) => myTeams.has(tid)));
     }
     return Boolean(u.canEditSelf && u.personId !== null && u.personId === personId);
   }
@@ -395,6 +455,7 @@ class AppStore {
 
   async enterPrivateMode(): Promise<void> {
     this.stopCloudPolling();
+    this.stopInactivityMonitor();
     setActiveApiMode('private');
     saveAppMode('private');
     this.state.appMode = 'private';
@@ -471,8 +532,9 @@ class AppStore {
     );
   }
 
-  async logoutCloud(): Promise<void> {
+  async logoutCloud(reasonText?: string): Promise<void> {
     this.stopCloudPolling();
+    this.stopInactivityMonitor();
     try {
       if (getSavedCloudToken()) {
         await cloudClient.logout();
@@ -486,11 +548,12 @@ class AppStore {
     this.state.redoStack = [];
     this.state.authScreen = 'company_login';
     this.emit();
-    this.showToast('Erfolgreich abgemeldet', 'info');
+    this.showToast(reasonText ?? 'Erfolgreich abgemeldet', 'info');
   }
 
   openModeChooser(): void {
     this.stopCloudPolling();
+    this.stopInactivityMonitor();
     this.state.authScreen = 'choose';
     this.emit();
   }

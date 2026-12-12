@@ -11,6 +11,7 @@ import { openAuditLogModal } from './auditModal';
 import { openChangePasswordModal } from './authScreen';
 import { ICONS } from './icons';
 import { openLeaveRequestsModal } from './requestsModal';
+import { openTeamGroupModal } from './teamGroupModal';
 
 export function closeActiveModal(): void {
   document.getElementById('active-modal-overlay')?.remove();
@@ -303,7 +304,7 @@ export function openCategoriesModal(): void {
 export function openSettingsModal(): void {
   const { body, footer } = createModalShell('Einstellungen', 'wide');
   let backupsPayload: BackupsPayload | null = null;
-  let appVersion = '1.5.0';
+  let appVersion = '1.5.1';
   let checkingUpdates = false;
 
   void getCurrentAppVersion().then((v) => {
@@ -372,8 +373,10 @@ export function openSettingsModal(): void {
           <button type="button" class="btn btn-primary" data-mode-action="open-requests">${ICONS.inbox}<span>Urlaubsanträge${store.canManageTeamData() && s.pendingLeaveRequestsCount > 0 ? ` (${s.pendingLeaveRequestsCount})` : ''}</span></button>
           ${
             isAdmin
-              ? `<button type="button" class="btn" data-mode-action="admin-users">${ICONS.users}<span>Benutzer, Teams & DSGVO</span></button>
+              ? `<button type="button" class="btn" data-mode-action="admin-users">${ICONS.users}<span>Benutzer, Gruppen & DSGVO</span></button>
                  <button type="button" class="btn" data-mode-action="admin-audit">${ICONS.history}<span>Audit-Log</span></button>`
+              : store.canManageOwnGroup()
+              ? `<button type="button" class="btn" data-mode-action="teamlead-group">${ICONS.users}<span>Meine Gruppe verwalten</span></button>`
               : ''
           }
           <button type="button" class="btn" data-mode-action="change-pw">Passwort ändern…</button>
@@ -570,6 +573,9 @@ export function openSettingsModal(): void {
     });
     body.querySelector('[data-mode-action="admin-users"]')?.addEventListener('click', () => {
       openAdminUsersModal('users');
+    });
+    body.querySelector('[data-mode-action="teamlead-group"]')?.addEventListener('click', () => {
+      openTeamGroupModal();
     });
     body.querySelector('[data-mode-action="admin-gdpr"]')?.addEventListener('click', () => {
       openAdminUsersModal('gdpr');

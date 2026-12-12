@@ -36,8 +36,8 @@ export const api = {
     return invoke<AppBootstrapPayload>('get_app_state', { year });
   },
 
-  getCloudBootstrap(year: number): Promise<CloudBootstrapPayload> {
-    return cloudClient.getBootstrap(year);
+  getCloudBootstrap(year: number, options?: { backgroundPoll?: boolean }): Promise<CloudBootstrapPayload> {
+    return cloudClient.getBootstrap(year, options);
   },
 
   getEntriesForYear(year: number): Promise<Entry[]> {

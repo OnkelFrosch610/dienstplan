@@ -9,6 +9,7 @@ export interface ToolbarCallbacks {
   onOpenSettings: () => void;
   onOpenCategories: () => void;
   onOpenAdminUsers: () => void;
+  onOpenTeamGroup: () => void;
   onOpenRequests: () => void;
   onOpenAuditLog: () => void;
   onOpenSearch: () => void;
@@ -115,9 +116,14 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
               ${ICONS.history}
               <span class="btn-label">Verlauf</span>
             </button>
-            <button type="button" class="btn" data-action="admin-users" title="Benutzerkonten & Mitarbeiterrechte verwalten">
+            <button type="button" class="btn" data-action="admin-users" title="Benutzerkonten, Gruppen & DSGVO verwalten">
               ${ICONS.users}
               <span class="btn-label">Benutzer</span>
+            </button>`
+          : isCompany && store.canManageOwnGroup()
+          ? `<button type="button" class="btn" data-action="teamlead-group" title="Eigene Gruppe verwalten & Mitglieder hinzufügen">
+              ${ICONS.users}
+              <span class="btn-label">Meine Gruppe</span>
             </button>`
           : ''
       }
@@ -196,6 +202,9 @@ export function renderToolbar(callbacks: ToolbarCallbacks): HTMLElement {
   header
     .querySelector('[data-action="admin-users"]')
     ?.addEventListener('click', callbacks.onOpenAdminUsers);
+  header
+    .querySelector('[data-action="teamlead-group"]')
+    ?.addEventListener('click', callbacks.onOpenTeamGroup);
   header
     .querySelector('[data-action="admin-audit"]')
     ?.addEventListener('click', callbacks.onOpenAuditLog);

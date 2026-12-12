@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dienstplan-pwa-v1.5.0';
+const CACHE_NAME = 'dienstplan-pwa-v1.5.1';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

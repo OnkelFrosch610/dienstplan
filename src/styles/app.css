@@ -3960,3 +3960,107 @@ textarea {
     justify-content: center;
   }
 }
+
+
+/* ---------- v1.6 Admin Group Overview, Collision Banner & Art. 9 DSGVO Boxes ---------- */
+.admin-group-card {
+  border: 1px solid var(--border-grid);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.admin-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-grid);
+}
+
+.admin-group-members {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 11px;
+}
+
+.group-member-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--bg-canvas);
+}
+
+.req-conflict-banner {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+
+.req-conflict-banner.ok {
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: #059669;
+}
+
+.req-conflict-banner.warn {
+  background: rgba(245, 158, 11, 0.13);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: #b45309;
+}
+
+.req-conflict-banner.danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.38);
+  color: #dc2626;
+}
+
+[data-theme='dark'] .req-conflict-banner.ok {
+  color: #34d399;
+}
+
+[data-theme='dark'] .req-conflict-banner.warn {
+  color: #fbbf24;
+}
+
+[data-theme='dark'] .req-conflict-banner.danger {
+  color: #f87171;
+}
+
+.popover-approval-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  color: #047857;
+}
+
+[data-theme='dark'] .popover-approval-box {
+  color: #34d399;
+}
+
+.popover-gdpr-health-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #92400e;
+}
+
+[data-theme='dark'] .popover-gdpr-health-box {
+  color: #fbbf24;
+}

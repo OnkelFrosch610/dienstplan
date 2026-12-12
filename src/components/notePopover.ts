@@ -1,7 +1,9 @@
+import { cloudClient } from '../cloudClient';
 import { addDaysIso } from '../export/icsGenerator';
 import { getPublicHolidaysMap } from '../holidays';
 import { formatSchoolHolidayRange, getSchoolHolidaysMap } from '../schoolHolidays';
 import { store } from '../state';
+import type { Category } from '../types';
 import {
   WEEKDAY_SHORT_DE,
   escapeHtml,
@@ -76,6 +78,14 @@ function collectContiguousTentativeBlock(
   return [...before, anchorDate, ...after];
 }
 
+function isSensitiveHealthCategory(cat: Category | undefined): boolean {
+  if (!cat) return false;
+  if (cat.isSensitive) return true;
+  const code = cat.shortCode.trim().toUpperCase();
+  const name = cat.name.trim().toLowerCase();
+  return code === 'K' || name.includes('krank');
+}
+
 export function openNotePopover(target: NotePopoverTarget): void {
   closeNotePopover();
 
@@ -92,12 +102,17 @@ export function openNotePopover(target: NotePopoverTarget): void {
   let selectedCatId: number | null = entry?.categoryId ?? null;
   let selectedFraction: number = getEntryDayFraction(entry);
 
+  const isCompany = store.isCompanyMode();
+  const isNormalEmployee = store.isStrictSingleUser();
+  const isLockedApprovedVacation =
+    isCompany && isNormalEmployee && Boolean(entry?.approvedRequestId);
+
   const tentativeCatIds = new Set(
     store.state.categories.filter(isPlannedTentativeVacationCategory).map((c) => c.id)
   );
   const confirmedVacCat = store.state.categories.find(isConfirmedVacationCategory);
   const tentativeBlockDates =
-    confirmedVacCat && tentativeCatIds.size > 0
+    confirmedVacCat && tentativeCatIds.size > 0 && !isNormalEmployee
       ? collectContiguousTentativeBlock(target.personId, target.date, tentativeCatIds)
       : [];
 
@@ -142,7 +157,41 @@ export function openNotePopover(target: NotePopoverTarget): void {
         </button>`
       : '';
 
-  pop.innerHTML = `
+  const approvalInfoHtml =
+    entry?.approvedByName || entry?.approvedRequestId
+      ? `<div class="popover-approval-box">
+          <div><strong>✓ Genehmigter Urlaub</strong>${entry?.approvedByName ? ` · Genehmigt von <strong>${escapeHtml(entry.approvedByName)}</strong>` : ''}</div>
+          ${entry?.approvalNote ? `<div style="margin-top:3px"><strong>Begründung:</strong> ${escapeHtml(entry.approvalNote)}</div>` : ''}
+        </div>`
+      : '';
+
+  const buildNoteSectionHtml = (catId: number | null, currentText: string): string => {
+    const selectedCat = catId !== null ? store.getCategory(catId) : undefined;
+    const isHealth = isCompany && isSensitiveHealthCategory(selectedCat);
+
+    if (isHealth && isNormalEmployee) {
+      return `<div class="popover-gdpr-health-box">
+        <strong>Datenschutzhinweis (Art. 9 DSGVO):</strong> Bei Krankheitstagen werden keine Diagnosen oder medizinischen Gründe gespeichert. Das freie Notizfeld ist für Krankheitstage deaktiviert.
+      </div>`;
+    }
+
+    return `
+      <label class="form-label" for="popover-note-input">Notiz (optional)</label>
+      ${
+        isHealth
+          ? `<div class="popover-gdpr-health-box" style="margin-bottom:4px">
+              <strong>Hinweis (Art. 9 DSGVO):</strong> Bitte keine Diagnosen oder medizinischen Details eintragen.
+            </div>`
+          : ''
+      }
+      <textarea id="popover-note-input" class="field-textarea" placeholder="${
+        isHealth ? 'Keine Diagnosen oder medizinischen Gründe eintragen …' : 'z. B. Vertretung durch Max, Termin 10 Uhr …'
+      }">${escapeHtml(currentText)}</textarea>
+    `;
+  };
+
+  pop.innerHTML = isLockedApprovedVacation
+    ? `
     <div class="popover-header">
       <div>
         <div class="popover-title">${escapeHtml(person.name)}</div>
@@ -152,6 +201,30 @@ export function openNotePopover(target: NotePopoverTarget): void {
     </div>
     ${holiday ? `<div class="popover-holiday">Feiertag: ${escapeHtml(holiday.name)}</div>` : ''}
     ${schoolHoliday ? `<div class="popover-school-holiday">Schulferien: ${escapeHtml(schoolHoliday.name)} (${escapeHtml(formatSchoolHolidayRange(schoolHoliday, year))})</div>` : ''}
+    ${approvalInfoHtml}
+    <div class="muted-note" style="font-size:12px">
+      Genehmigter Urlaub (U) ist schreibgeschützt und kann nicht direkt gelöscht oder überschrieben werden. Möchtest du diesen Urlaub stornieren?
+    </div>
+    <div class="form-field">
+      <label class="form-label" for="popover-storno-note">Optionaler Grund für die Storno-Anfrage</label>
+      <input id="popover-storno-note" class="field-input" type="text" maxlength="200" placeholder="z. B. Termin verschoben …" />
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button type="button" class="btn btn-sm" data-action="close">Schließen</button>
+      <button type="button" class="btn btn-sm btn-primary" data-action="request-storno">Storno anfragen</button>
+    </div>
+  `
+    : `
+    <div class="popover-header">
+      <div>
+        <div class="popover-title">${escapeHtml(person.name)}</div>
+        <div class="popover-subtitle">${wd}, ${formatGermanDate(target.date)} · KW ${kw}</div>
+      </div>
+      <button type="button" class="mini-icon-btn" data-action="close" aria-label="Schließen">${ICONS.close}</button>
+    </div>
+    ${holiday ? `<div class="popover-holiday">Feiertag: ${escapeHtml(holiday.name)}</div>` : ''}
+    ${schoolHoliday ? `<div class="popover-school-holiday">Schulferien: ${escapeHtml(schoolHoliday.name)} (${escapeHtml(formatSchoolHolidayRange(schoolHoliday, year))})</div>` : ''}
+    ${approvalInfoHtml}
     ${confirmBlockHtml}
     <div class="form-field">
       <span class="form-label">Status</span>
@@ -164,9 +237,8 @@ export function openNotePopover(target: NotePopoverTarget): void {
         <button type="button" class="segmented-btn ${selectedFraction === 0.5 ? 'active' : ''}" data-frac-val="0.5">Halber Tag (0,5)</button>
       </div>
     </div>
-    <div class="form-field">
-      <label class="form-label" for="popover-note-input">Notiz (optional)</label>
-      <textarea id="popover-note-input" class="field-textarea" placeholder="z. B. Vertretung durch Max, Arzttermin 10 Uhr …">${escapeHtml(entry?.note ?? '')}</textarea>
+    <div class="form-field" data-note-field-box>
+      ${buildNoteSectionHtml(selectedCatId, entry?.note ?? '')}
     </div>
     <div class="btn-row" style="justify-content:space-between">
       <button type="button" class="btn btn-sm btn-danger" data-action="clear-all">Tag leeren</button>
@@ -198,8 +270,55 @@ export function openNotePopover(target: NotePopoverTarget): void {
   pop.style.left = `${Math.round(left)}px`;
   pop.style.top = `${Math.round(top)}px`;
 
-  const noteInput = pop.querySelector<HTMLTextAreaElement>('#popover-note-input')!;
+  pop.querySelectorAll('[data-action="close"]').forEach((el) => {
+    el.addEventListener('click', closeNotePopover);
+  });
+  backdrop.addEventListener('click', closeNotePopover);
+
+  if (isLockedApprovedVacation && entry?.approvedRequestId) {
+    pop.querySelector<HTMLButtonElement>('[data-action="request-storno"]')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget as HTMLButtonElement;
+      const reason = pop.querySelector<HTMLInputElement>('#popover-storno-note')?.value.trim() ?? '';
+      btn.disabled = true;
+      try {
+        await cloudClient.requestCancelLeaveRequest(entry.approvedRequestId!, reason);
+        closeNotePopover();
+        store.showToast('Storno-Anfrage an deine Teamleitung gesendet', 'success');
+        void store.refreshCloudSilent();
+      } catch (err) {
+        btn.disabled = false;
+        store.showToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    });
+    return;
+  }
+
+  let draftNote = entry?.note ?? '';
   const catsBox = pop.querySelector<HTMLElement>('[data-cats-box]')!;
+  const noteFieldBox = pop.querySelector<HTMLElement>('[data-note-field-box]')!;
+
+  const bindNoteInputListeners = () => {
+    const inp = pop.querySelector<HTMLTextAreaElement>('#popover-note-input');
+    if (!inp) return;
+    inp.addEventListener('input', () => {
+      draftNote = inp.value;
+    });
+    inp.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        saveAndClose();
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeNotePopover();
+      }
+    });
+  };
+
+  const refreshNoteField = () => {
+    noteFieldBox.innerHTML = buildNoteSectionHtml(selectedCatId, draftNote);
+    bindNoteInputListeners();
+  };
 
   const bindCatButtons = () => {
     catsBox.querySelectorAll<HTMLButtonElement>('[data-cat-id]').forEach((btn) => {
@@ -207,15 +326,18 @@ export function openNotePopover(target: NotePopoverTarget): void {
         selectedCatId = Number(btn.dataset.catId);
         catsBox.innerHTML = renderCatsHtml();
         bindCatButtons();
+        refreshNoteField();
       });
     });
     catsBox.querySelector('[data-cat-none]')?.addEventListener('click', () => {
       selectedCatId = null;
       catsBox.innerHTML = renderCatsHtml();
       bindCatButtons();
+      refreshNoteField();
     });
   };
   bindCatButtons();
+  bindNoteInputListeners();
 
   pop.querySelectorAll<HTMLButtonElement>('[data-frac-val]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -228,7 +350,7 @@ export function openNotePopover(target: NotePopoverTarget): void {
 
   pop.querySelector('[data-action="confirm-gu-block"]')?.addEventListener('click', () => {
     if (!confirmedVacCat || tentativeBlockDates.length === 0) return;
-    const editedNote = noteInput.value.trim();
+    const editedNote = draftNote.trim();
     const originalNote = entry?.note ?? '';
     const batch = tentativeBlockDates.map((d) => ({
       personId: target.personId,
@@ -250,7 +372,11 @@ export function openNotePopover(target: NotePopoverTarget): void {
   });
 
   const saveAndClose = () => {
-    const note = noteInput.value.trim();
+    const selectedCat = selectedCatId !== null ? store.getCategory(selectedCatId) : undefined;
+    const note =
+      isCompany && isNormalEmployee && isSensitiveHealthCategory(selectedCat)
+        ? ''
+        : draftNote.trim();
     closeNotePopover();
     void store.setEntriesBatch(
       [
@@ -282,24 +408,9 @@ export function openNotePopover(target: NotePopoverTarget): void {
     );
   });
 
-  pop.querySelectorAll('[data-action="close"]').forEach((el) => {
-    el.addEventListener('click', closeNotePopover);
-  });
-
-  backdrop.addEventListener('click', closeNotePopover);
-
-  noteInput.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault();
-      saveAndClose();
-    }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeNotePopover();
-    }
-  });
-
-  window.setTimeout(() => noteInput.focus(), 10);
+  window.setTimeout(() => {
+    pop.querySelector<HTMLTextAreaElement>('#popover-note-input')?.focus();
+  }, 10);
 }
 
 export function closeNotePopover(): void {

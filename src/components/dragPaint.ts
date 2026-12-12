@@ -96,13 +96,36 @@ export function bindCalendarGridInteractions(container: HTMLElement): void {
   const commitRange = (personId: number, d1: string, d2: string, categoryId: number | null) => {
     const cells = highlightRange(personId, d1, d2, categoryId);
     clearPreview();
+    const isStrictUser = store.isStrictSingleUser();
     const targetFrac = categoryId === null ? 1 : store.state.halfDayBrush ? 0.5 : 1;
-    const batch: BatchEntryInput[] = cells.map((el) => ({
-      personId,
-      date: el.dataset.date!,
-      categoryId,
-      dayFraction: targetFrac,
-    }));
+
+    let skippedLocked = 0;
+    const batch: BatchEntryInput[] = [];
+    for (const el of cells) {
+      const date = el.dataset.date!;
+      if (isStrictUser) {
+        const existing = store.getEntry(personId, date);
+        if (existing?.approvedRequestId) {
+          skippedLocked += 1;
+          continue;
+        }
+      }
+      batch.push({
+        personId,
+        date,
+        categoryId,
+        dayFraction: targetFrac,
+      });
+    }
+
+    if (skippedLocked > 0 && batch.length === 0) {
+      store.showToast(
+        'Genehmigter Urlaub (U) ist geschützt – Rechtsklick / Doppelklick zum „Storno anfragen“.',
+        'info'
+      );
+      return;
+    }
+
     if (batch.length > 0) {
       const cat = categoryId !== null ? store.getCategory(categoryId) : undefined;
       const actionName = cat
@@ -111,6 +134,12 @@ export function bindCalendarGridInteractions(container: HTMLElement): void {
       void store.setEntriesBatch(batch, {
         label: `${actionName} (${batch.length} ${batch.length === 1 ? 'Tag' : 'Tage'})`,
       });
+      if (skippedLocked > 0) {
+        store.showToast(
+          `${skippedLocked} genehmigte Urlaubstage wurden übersprungen (geschützt – nutze „Storno anfragen“).`,
+          'info'
+        );
+      }
     }
   };
 

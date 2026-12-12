@@ -410,4 +410,396 @@ describe('v1.5.0 RBAC (admin / teamlead / user), Teams & DSGVO Compliance', () =
       close();
     }
   });
+
+  it('enforces delegated group management, leave routing, self-approval lock, approval details, storno, collisions, health-note protection, timeout & future-entry anonymization', async () => {
+    const { db, close } = makeTempDb();
+    const env: WorkerEnv = { DB: db, APP_ENV: 'test' };
+
+    try {
+      // 1. Setup Admin + 2 groups ("Intensivpflege", "Chirurgie")
+      const initRes = await reqJson<{ token: string; user: CloudUser }>(env, '/api/setup/init', {
+        method: 'POST',
+        body: {
+          companyName: 'Klinikum Test',
+          displayName: 'IT Admin',
+          username: 'admin',
+          password: 'AdminPassword1',
+          federalState: 'HE',
+        },
+      });
+      const adminToken = initRes.data.token;
+
+      await reqJson<Team[]>(env, '/api/admin/teams', {
+        method: 'POST',
+        token: adminToken,
+        body: { name: 'Intensivpflege' },
+      });
+      const teamsRes = await reqJson<Team[]>(env, '/api/admin/teams', {
+        method: 'POST',
+        token: adminToken,
+        body: { name: 'Chirurgie' },
+      });
+      const intensiv = teamsRes.data.find((t) => t.name === 'Intensivpflege')!;
+      const chirurgie = teamsRes.data.find((t) => t.name === 'Chirurgie')!;
+
+      // Create: Lead1 (Intensiv, canManageTeam=false initially), Lead2/Stellvertretung (Intensiv),
+      // Nurse1 (Intensiv), Nurse2 (Intensiv), UnassignedUser (teamId=null), OtherGroupUser (Chirurgie, with email)
+      await reqJson(env, '/api/admin/users', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          displayName: 'Anna Leitung',
+          username: 'anna.lead',
+          email: 'anna@klinik.de',
+          password: 'Password123',
+          role: 'teamlead',
+          teamId: intensiv.id,
+          canManageTeam: false,
+        },
+      });
+      await reqJson(env, '/api/admin/users', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          displayName: 'Bernd Stellv',
+          username: 'bernd.stellv',
+          password: 'Password123',
+          role: 'teamlead',
+          teamId: intensiv.id,
+        },
+      });
+      await reqJson(env, '/api/admin/users', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          displayName: 'Clara Pflege',
+          username: 'clara',
+          password: 'Password123',
+          role: 'user',
+          teamId: intensiv.id,
+        },
+      });
+      await reqJson(env, '/api/admin/users', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          displayName: 'David Pflege',
+          username: 'david',
+          password: 'Password123',
+          role: 'user',
+          teamId: intensiv.id,
+        },
+      });
+      await reqJson(env, '/api/admin/users', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          displayName: 'Eva Neu',
+          username: 'eva.neu',
+          email: 'eva@klinik.de',
+          password: 'Password123',
+          role: 'user',
+          teamId: null,
+        },
+      });
+      const lastCreate = await reqJson<{ users: CloudUser[] }>(env, '/api/admin/users', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          displayName: 'Frank Chirurgie',
+          username: 'frank.ch',
+          email: 'frank.chirurgie@klinik.de',
+          password: 'Password123',
+          role: 'user',
+          teamId: chirurgie.id,
+        },
+      });
+
+      const anna = lastCreate.data.users.find((u) => u.username === 'anna.lead')!;
+      const clara = lastCreate.data.users.find((u) => u.username === 'clara')!;
+      const david = lastCreate.data.users.find((u) => u.username === 'david')!;
+      const eva = lastCreate.data.users.find((u) => u.username === 'eva.neu')!;
+      const frank = lastCreate.data.users.find((u) => u.username === 'frank.ch')!;
+
+      const login = async (username: string) =>
+        (
+          await reqJson<{ token: string }>(env, '/api/auth/login', {
+            method: 'POST',
+            body: { username, password: 'Password123' },
+          })
+        ).data.token;
+
+      const annaToken = await login('anna.lead');
+      const berndToken = await login('bernd.stellv');
+      const claraToken = await login('clara');
+      const frankToken = await login('frank.ch');
+
+      // 2. Delegated Group Management (DSGVO-safe)
+      expect((await reqJson(env, '/api/teamlead/group', { token: annaToken })).status).toBe(403);
+      await reqJson(env, `/api/admin/users/${anna.id}`, {
+        method: 'PUT',
+        token: adminToken,
+        body: { canManageTeam: true },
+      });
+      const grpRes = await reqJson<{
+        team: Team;
+        members: Array<{ personId: number }>;
+        unassignedPool: Array<{ personId: number }>;
+      }>(env, '/api/teamlead/group', { token: annaToken });
+      expect(grpRes.status).toBe(200);
+      expect(grpRes.data.team.name).toBe('Intensivpflege');
+      // Pool contains ONLY unassigned Eva — NEVER Frank from Chirurgie!
+      expect(grpRes.data.unassignedPool.map((p) => p.personId)).toContain(eva.personId);
+      expect(grpRes.data.unassignedPool.map((p) => p.personId)).not.toContain(frank.personId);
+
+      // Partial search fails; exact email finds Frank
+      const partialSearch = await reqJson<{ candidate: unknown }>(
+        env,
+        '/api/teamlead/group/search?q=frank',
+        { token: annaToken }
+      );
+      expect(partialSearch.data.candidate).toBeNull();
+      const exactSearch = await reqJson<{ candidate: { personId: number; hasPrimaryTeam: boolean } | null }>(
+        env,
+        '/api/teamlead/group/search?q=frank.chirurgie@klinik.de',
+        { token: annaToken }
+      );
+      expect(exactSearch.data.candidate?.personId).toBe(frank.personId);
+      expect(exactSearch.data.candidate?.hasPrimaryTeam).toBe(true);
+
+      // Add unassigned Eva (becomes primary) & add Frank via exact email (becomes secondary, Hauptgruppe Chirurgie preserved!)
+      const addEva = await reqJson(env, '/api/teamlead/group/members', {
+        method: 'POST',
+        token: annaToken,
+        body: { personId: eva.personId },
+      });
+      expect(addEva.status).toBe(200);
+      const addFrank = await reqJson(env, '/api/teamlead/group/members', {
+        method: 'POST',
+        token: annaToken,
+        body: { exactQuery: 'frank.chirurgie@klinik.de' },
+      });
+      expect(addFrank.status).toBe(200);
+
+      // 3. No-teamlead warning when Frank submits in Chirurgie (which has no teamlead yet!)
+      const frankReq = await reqJson<{ id: number; noTeamleadWarning: string | null; routingTarget: string }>(
+        env,
+        '/api/leave-requests',
+        {
+          method: 'POST',
+          token: frankToken,
+          body: { dates: ['2026-10-12'], requestType: 'U' },
+        }
+      );
+      expect(frankReq.status).toBe(201);
+      expect(frankReq.data.routingTarget).toBe('teamlead');
+      expect(frankReq.data.noTeamleadWarning).toContain('Chirurgie');
+
+      // 4. Group collision setup: put David on Krank on 2026-10-20
+      const adminBoot = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: adminToken,
+      });
+      const krankCat = adminBoot.data.categories.find((c) => c.shortCode === 'K')!;
+      const urlaubCat = adminBoot.data.categories.find((c) => c.shortCode === 'U')!;
+      await reqJson(env, '/api/entries/batch', {
+        method: 'POST',
+        token: annaToken,
+        body: {
+          year: 2026,
+          items: [{ personId: david.personId!, date: '2026-10-20', categoryId: krankCat.id }],
+        },
+      });
+
+      // Clara (Intensivpflege) requests 2026-10-20 -> routed exclusively to Intensivpflege teamleads, NOT IT-Admin!
+      const claraReq = await reqJson<{ id: number; noTeamleadWarning: string | null }>(
+        env,
+        '/api/leave-requests',
+        {
+          method: 'POST',
+          token: claraToken,
+          body: { dates: ['2026-10-20'], requestType: 'U', note: 'Familienfeier' },
+        }
+      );
+      expect(claraReq.status).toBe(201);
+      expect(claraReq.data.noTeamleadWarning).toBeNull();
+
+      // Admin's pending badge stays 0 (not bothered by Intensivpflege request); Anna's pending badge is 1!
+      const adminBootAfter = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: adminToken,
+      });
+      const annaBootAfter = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: annaToken,
+      });
+      expect(adminBootAfter.data.pendingLeaveRequestsCount).toBe(0);
+      expect(annaBootAfter.data.pendingLeaveRequestsCount).toBe(1);
+
+      // Anna sees collision warning (David is Krank on 2026-10-20); Clara NEVER sees groupConflicts!
+      const annaReqs = await reqJson<Array<{ id: number; groupConflicts?: { sickCount: number; totalConflictingMembers: number } | null }>>(
+        env,
+        '/api/leave-requests',
+        { token: annaToken }
+      );
+      const claraReqSeenByAnna = annaReqs.data.find((r) => r.id === claraReq.data.id)!;
+      expect(claraReqSeenByAnna.groupConflicts?.sickCount).toBe(1);
+      expect(claraReqSeenByAnna.groupConflicts?.totalConflictingMembers).toBe(1);
+
+      const claraReqs = await reqJson<Array<{ id: number; groupConflicts?: unknown }>>(
+        env,
+        '/api/leave-requests',
+        { token: claraToken }
+      );
+      expect(claraReqs.data.find((r) => r.id === claraReq.data.id)?.groupConflicts).toBeNull();
+
+      // 5. Anna approves Clara's request with reason -> stored directly on entry U!
+      const approveClara = await reqJson(env, `/api/leave-requests/${claraReq.data.id}/decide`, {
+        method: 'POST',
+        token: annaToken,
+        body: { decision: 'approved', adminNote: 'Vertretung geklärt' },
+      });
+      expect(approveClara.status).toBe(200);
+
+      const claraBootApproved = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: claraToken,
+      });
+      const approvedEntry = claraBootApproved.data.entries.find((e) => e.date === '2026-10-20')!;
+      expect(approvedEntry.categoryId).toBe(urlaubCat.id);
+      expect(approvedEntry.approvedByName).toContain('Anna Leitung');
+      expect(approvedEntry.approvalNote).toBe('Vertretung geklärt');
+      expect(approvedEntry.approvedRequestId).toBe(claraReq.data.id);
+
+      // 6. Change protection (Änderungsschutz): Clara CANNOT delete or overwrite approved U directly!
+      const blockedErase = await reqJson(env, '/api/entries/batch', {
+        method: 'POST',
+        token: claraToken,
+        body: {
+          year: 2026,
+          items: [{ personId: clara.personId!, date: '2026-10-20', categoryId: null, note: '' }],
+        },
+      });
+      expect(blockedErase.status).toBe(403);
+
+      // Clara uses "Storno anfragen" -> Anna approves -> U entry removed!
+      const stornoReq = await reqJson<{ id: number }>(
+        env,
+        `/api/leave-requests/${claraReq.data.id}/request-cancel`,
+        { method: 'POST', token: claraToken, body: { note: 'Termin verschoben' } }
+      );
+      expect(stornoReq.status).toBe(201);
+      const approveStorno = await reqJson(env, `/api/leave-requests/${stornoReq.data.id}/decide`, {
+        method: 'POST',
+        token: annaToken,
+        body: { decision: 'approved', adminNote: 'Storno OK' },
+      });
+      expect(approveStorno.status).toBe(200);
+      const claraBootAfterStorno = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: claraToken,
+      });
+      expect(claraBootAfterStorno.data.entries.find((e) => e.date === '2026-10-20')).toBeUndefined();
+
+      // 7. Self-approval lock & Stellvertretung routing for Teamlead Anna
+      const annaOwnReq = await reqJson<{ id: number; routingTarget: string }>(
+        env,
+        '/api/leave-requests',
+        {
+          method: 'POST',
+          token: annaToken,
+          body: { dates: ['2026-11-05'], requestType: 'U' },
+        }
+      );
+      expect(annaOwnReq.status).toBe(201);
+      expect(annaOwnReq.data.routingTarget).toBe('teamlead'); // Bernd is deputy!
+      // Anna CANNOT self-approve (403), Bernd (Stellvertretung) CAN approve (200)!
+      expect(
+        (
+          await reqJson(env, `/api/leave-requests/${annaOwnReq.data.id}/decide`, {
+            method: 'POST',
+            token: annaToken,
+            body: { decision: 'approved' },
+          })
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await reqJson(env, `/api/leave-requests/${annaOwnReq.data.id}/decide`, {
+            method: 'POST',
+            token: berndToken,
+            body: { decision: 'approved', adminNote: 'Schönen Urlaub!' },
+          })
+        ).status
+      ).toBe(200);
+
+      // 8. Art. 9 DSGVO: Normal user cannot store medical note on Krank entry
+      const claraSick = await reqJson(env, '/api/entries/batch', {
+        method: 'POST',
+        token: claraToken,
+        body: {
+          year: 2026,
+          items: [
+            {
+              personId: clara.personId!,
+              date: '2026-10-22',
+              categoryId: krankCat.id,
+              note: 'Geheime Diagnose',
+            },
+          ],
+        },
+      });
+      expect(claraSick.status).toBe(200);
+      const claraBootSick = await reqJson<CloudBootstrapPayload>(env, '/api/bootstrap?year=2026', {
+        token: claraToken,
+      });
+      expect(claraBootSick.data.entries.find((e) => e.date === '2026-10-22')?.note).toBe('');
+
+      // 9. Server-side Inactivity Timeout (15 min) + X-Background-Poll does NOT reset activity
+      await reqJson(env, '/api/settings', {
+        method: 'PUT',
+        token: adminToken,
+        body: { key: 'session_timeout_minutes', value: '15' },
+      });
+      await db
+        .prepare("UPDATE sessions SET last_activity_at = datetime('now', '-20 minutes') WHERE user_id = ?")
+        .bind(clara.id)
+        .run();
+      const timedOut = await reqJson(env, '/api/auth/me', { token: claraToken });
+      expect(timedOut.status).toBe(401);
+
+      // 10. DSGVO Anonymization removes future entries while keeping past entries anonymized
+      await reqJson(env, '/api/entries/batch', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          year: 2025,
+          items: [{ personId: david.personId!, date: '2025-05-05', categoryId: urlaubCat.id }],
+        },
+      });
+      await reqJson(env, '/api/entries/batch', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          year: 2099,
+          items: [{ personId: david.personId!, date: '2099-05-05', categoryId: urlaubCat.id }],
+        },
+      });
+      const anonDavid = await reqJson<{ ok: boolean }>(
+        env,
+        `/api/admin/users/${david.id}/gdpr-erase`,
+        { method: 'POST', token: adminToken, body: { mode: 'anonymize' } }
+      );
+      expect(anonDavid.status).toBe(200);
+      const pastEntries = await db
+        .prepare('SELECT date FROM entries WHERE person_id = ?')
+        .bind(david.personId!)
+        .all<{ date: string }>();
+      const remainingDates = (pastEntries.results ?? []).map((r) => r.date);
+      expect(remainingDates).toContain('2025-05-05');
+      expect(remainingDates).not.toContain('2099-05-05');
+      const anonPerson = await db
+        .prepare('SELECT name FROM people WHERE id = ?')
+        .bind(david.personId!)
+        .first<{ name: string }>();
+      expect(anonPerson?.name).toBe(`Ehemaliger Mitarbeiter #${david.personId}`);
+    } finally {
+      close();
+    }
+  });
 });

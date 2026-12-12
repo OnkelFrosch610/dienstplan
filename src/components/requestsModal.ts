@@ -2,7 +2,7 @@ import { cloudClient } from '../cloudClient';
 import { addDaysIso } from '../export/icsGenerator';
 import { getPublicHolidaysMap } from '../holidays';
 import { store } from '../state';
-import type { LeaveRequest, LeaveRequestType } from '../types';
+import type { GroupConflictSummary, LeaveRequest, LeaveRequestType } from '../types';
 import {
   escapeHtml,
   formatDaysDe,
@@ -41,16 +41,17 @@ function computeRequestedWorkdays(startIso: string, endIso: string): string[] {
   return dates;
 }
 
-function statusBadgeHtml(status: LeaveRequest['status']): string {
-  switch (status) {
+function statusBadgeHtml(req: LeaveRequest): string {
+  const isCancel = req.requestKind === 'cancel';
+  switch (req.status) {
     case 'approved':
-      return `<span class="req-status-badge approved">Genehmigt ✓</span>`;
+      return `<span class="req-status-badge approved">${isCancel ? 'Storno genehmigt ✓' : 'Genehmigt ✓'}</span>`;
     case 'rejected':
-      return `<span class="req-status-badge rejected">Abgelehnt</span>`;
+      return `<span class="req-status-badge rejected">${isCancel ? 'Storno abgelehnt' : 'Abgelehnt'}</span>`;
     case 'cancelled':
-      return `<span class="req-status-badge cancelled">Zurückgezogen</span>`;
+      return `<span class="req-status-badge cancelled">Storniert / Zurückgezogen</span>`;
     default:
-      return `<span class="req-status-badge pending">Offen</span>`;
+      return `<span class="req-status-badge pending">${isCancel ? 'Storno offen' : 'Offen'}</span>`;
   }
 }
 
@@ -66,6 +67,24 @@ function formatCreatedAtLocal(raw: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function conflictBannerHtml(c: GroupConflictSummary | null | undefined): string {
+  if (!c) return '';
+  const grp = c.teamName ? ` (${escapeHtml(c.teamName)})` : '';
+  if (c.totalConflictingMembers === 0) {
+    return `<div class="req-conflict-banner ok">
+      <span>✓ Keine Überschneidung in der Gruppe${grp} im beantragten Zeitraum (Gruppengröße: ${c.groupSize}).</span>
+    </div>`;
+  }
+  const parts: string[] = [];
+  if (c.confirmedLeaveCount > 0) parts.push(`${c.confirmedLeaveCount}× U`);
+  if (c.plannedLeaveCount > 0) parts.push(`${c.plannedLeaveCount}× GU`);
+  if (c.sickCount > 0) parts.push(`${c.sickCount}× Krank`);
+  const highRisk = c.groupSize > 0 && (c.maxAbsentOnSingleDay + 1) / c.groupSize >= 0.5;
+  return `<div class="req-conflict-banner ${highRisk ? 'danger' : 'warn'}">
+    <span>⚠ <strong>Kollisions- & Besetzungshinweis${grp}:</strong> Im Zeitraum ${c.totalConflictingMembers === 1 ? 'ist bereits 1 weiteres Mitglied' : `sind bereits ${c.totalConflictingMembers} weitere Mitglieder`} abwesend (${parts.join(', ')}) · Gruppengröße: ${c.groupSize} (max. ${c.maxAbsentOnSingleDay + 1} gleichzeitig abwesend inkl. Antrag).</span>
+  </div>`;
 }
 
 export function openLeaveRequestsModal(): void {
@@ -85,15 +104,20 @@ export function openLeaveRequestsModal(): void {
   sheet.setAttribute('role', 'dialog');
   sheet.setAttribute('aria-modal', 'true');
 
-  const canDecide = store.canManageTeamData();
+  const canManageTeam = store.canManageTeamData();
+  const isAdmin = store.isAdmin();
+  const isTeamlead = store.isTeamlead();
   const selfPerson = store.getSelfPerson();
+  const currentUser = store.state.cloudUser;
   const todayIso = getTodayIso();
 
   let requests: LeaveRequest[] = [];
   let loading = true;
   let errorText = '';
+  let warningText = '';
   let filterTab: 'pending' | 'all' = 'pending';
   let submitting = false;
+  let cancelPromptId: number | null = null;
 
   // Form state
   let startDate = todayIso;
@@ -124,18 +148,57 @@ export function openLeaveRequestsModal(): void {
     if (!canHalfDay && halfDay) halfDay = false;
     const effectiveDays = canHalfDay && halfDay ? 0.5 : computedDates.length;
 
-    const pendingCount = requests.filter((r) => r.status === 'pending').length;
-    const visibleRequests =
-      filterTab === 'pending' ? requests.filter((r) => r.status === 'pending') : requests;
+    // For Admin: "Offen" shows strictly requests routed to Admin (NOT normal group requests handled by Teamleads!)
+    // For Teamlead: "Offen" shows actionable group requests + own pending requests
+    // For User: "Offen" shows own pending requests
+    const pendingList = requests.filter((r) => {
+      if (r.status !== 'pending') return false;
+      if (isAdmin) return r.routingTarget === 'admin' || r.canCurrentUserDecide;
+      return true;
+    });
+    const pendingCount = pendingList.length;
+    const visibleRequests = filterTab === 'pending' ? pendingList : requests;
 
-    const canSubmitForSelf = canDecide || Boolean(selfPerson);
+    const canSubmitForSelf = canManageTeam || Boolean(selfPerson);
+
+    // Pre-submit routing hint for the selected person's primary group
+    const targetPerson =
+      store.state.people.find((p) => p.id === (canManageTeam ? selectedPersonId : selfPerson?.id)) ??
+      selfPerson;
+    const targetTeam =
+      targetPerson?.teamId !== null && targetPerson?.teamId !== undefined
+        ? store.state.teams.find((t) => t.id === targetPerson.teamId)
+        : undefined;
+    let routingBannerHtml = '';
+    if (isTeamlead && targetPerson && selfPerson && targetPerson.id === selfPerson.id) {
+      const hasDeputy = (targetTeam?.teamleadCount ?? 0) > 1;
+      routingBannerHtml = `<div class="muted-note" style="font-size:11.5px">
+        Selbst-Genehmigung ist gesperrt: Dein eigener Antrag geht automatisch an ${
+          hasDeputy
+            ? `eine <strong>Stellvertretung deiner Gruppe (${escapeHtml(targetTeam?.name ?? '')})</strong>`
+            : `den <strong>Administrator</strong> (keine weitere Teamleitung in deiner Gruppe hinterlegt)`
+        }.
+      </div>`;
+    } else if (targetTeam) {
+      if ((targetTeam.teamleadCount ?? 0) === 0) {
+        routingBannerHtml = `<div class="req-conflict-banner warn">
+          <span>⚠ Hinweis: Deiner Gruppe <strong>${escapeHtml(targetTeam.name)}</strong> ist aktuell noch keine Teamleitung zugewiesen. Der Antrag wird als GU vorgemerkt, aber nicht an den IT-Admin weitergeleitet, bis eine Teamleitung hinterlegt ist.</span>
+        </div>`;
+      } else {
+        routingBannerHtml = `<div class="muted-note" style="font-size:11.5px">
+          Wird automatisch an die Teamleitung deiner Gruppe <strong>${escapeHtml(targetTeam.name)}</strong> weitergeleitet (vorläufig als <strong>GU</strong>).
+        </div>`;
+      }
+    }
 
     const reqRowsHtml = loading
       ? `<div class="muted-note" style="padding:18px 0;text-align:center">Anträge werden geladen …</div>`
       : visibleRequests.length === 0
       ? `<div class="muted-note" style="padding:18px 0;text-align:center">${
           filterTab === 'pending'
-            ? 'Aktuell gibt es keine offenen Urlaubsanträge.'
+            ? isAdmin
+              ? 'Aktuell sind keine Anträge direkt an den Administrator weitergeleitet. Gruppenanträge werden von den jeweiligen Teamleitungen bearbeitet (siehe Tab „Alle“).'
+              : 'Aktuell gibt es keine offenen Anträge.'
             : 'Noch keine Urlaubsanträge vorhanden.'
         }</div>`
       : visibleRequests
@@ -144,18 +207,44 @@ export function openLeaveRequestsModal(): void {
               req.startDate === req.endDate
                 ? formatGermanDate(req.startDate)
                 : `${formatGermanShortDate(req.startDate)} – ${formatGermanDate(req.endDate)}`;
-            const typeLabel = req.requestType === 'SU' ? 'Sonderurlaub (SU)' : 'Urlaub (U)';
-            const isOwnPending =
-              req.status === 'pending' &&
-              (canDecide || (selfPerson && req.personId === selfPerson.id));
+            const isCancel = req.requestKind === 'cancel';
+            const typeLabel = isCancel
+              ? 'Storno-Anfrage'
+              : req.requestType === 'SU'
+              ? 'Sonderurlaub (SU)'
+              : 'Urlaub (U)';
+            const isOwnRequest =
+              (currentUser && req.requestedByUserId === currentUser.id) ||
+              (selfPerson && req.personId === selfPerson.id);
+            const canDecideThis = Boolean(req.canCurrentUserDecide);
+            const canWithdrawOwn = req.status === 'pending' && Boolean(isOwnRequest) && !canDecideThis;
+            const canRequestCancel =
+              req.status === 'approved' &&
+              !isCancel &&
+              !req.hasPendingCancelRequest &&
+              Boolean(isOwnRequest || canManageTeam);
+
+            const approverDisplay = req.decidedByName || (req.decidedByUsername ? `@${req.decidedByUsername}` : '');
+            const routingPill =
+              req.status === 'pending'
+                ? `<span class="req-type-pill" style="opacity:0.85">${
+                    req.routingTarget === 'admin'
+                      ? 'Zuständig: Admin'
+                      : `Zuständig: Teamleitung${req.teamName ? ` (${escapeHtml(req.teamName)})` : ''}`
+                  }</span>`
+                : '';
+
+            const showCancelPrompt = cancelPromptId === req.id;
 
             return `
               <div class="req-card" data-req-id="${req.id}">
                 <div class="req-card-top">
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                     <strong>${escapeHtml(req.personName)}</strong>
-                    <span class="req-type-pill">${escapeHtml(typeLabel)}</span>
-                    ${statusBadgeHtml(req.status)}
+                    ${req.teamName ? `<span class="req-type-pill">${escapeHtml(req.teamName)}</span>` : ''}
+                    <span class="req-type-pill" ${isCancel ? 'style="background:rgba(245,158,11,0.18);color:#b45309"' : ''}>${escapeHtml(typeLabel)}</span>
+                    ${statusBadgeHtml(req)}
+                    ${routingPill}
                   </div>
                   <span style="font-size:11px;color:var(--text-tertiary)">${escapeHtml(formatCreatedAtLocal(req.createdAt))}</span>
                 </div>
@@ -166,30 +255,61 @@ export function openLeaveRequestsModal(): void {
                   <span>${formatDaysDe(req.dayCount)} ${req.dayCount === 1 ? 'Werktag' : 'Werktage'}${req.halfDay ? ' (Halber Tag)' : ''}</span>
                 </div>
 
+                ${req.status === 'pending' && canManageTeam ? conflictBannerHtml(req.groupConflicts) : ''}
+
                 ${
                   req.employeeNote
                     ? `<div class="req-note-line"><strong>Notiz:</strong> ${escapeHtml(req.employeeNote)}</div>`
                     : ''
                 }
                 ${
-                  req.adminNote
-                    ? `<div class="req-note-line admin"><strong>Antwort${req.decidedByUsername ? ` (@${escapeHtml(req.decidedByUsername)})` : ''}:</strong> ${escapeHtml(req.adminNote)}</div>`
+                  req.status === 'approved' && approverDisplay
+                    ? `<div class="req-note-line admin">
+                        <strong>${isCancel ? 'Storno genehmigt von' : 'Genehmigt von'}:</strong> ${escapeHtml(approverDisplay)}${
+                          req.adminNote ? ` · <strong>Begründung:</strong> ${escapeHtml(req.adminNote)}` : ''
+                        }
+                      </div>`
+                    : req.status === 'rejected'
+                    ? `<div class="req-note-line admin">
+                        <strong>Abgelehnt${approverDisplay ? ` von ${escapeHtml(approverDisplay)}` : ''}:</strong> ${escapeHtml(req.adminNote || 'Ohne Kommentar')}
+                      </div>`
+                    : req.adminNote
+                    ? `<div class="req-note-line admin"><strong>Antwort${approverDisplay ? ` (${escapeHtml(approverDisplay)})` : ''}:</strong> ${escapeHtml(req.adminNote)}</div>`
                     : ''
                 }
 
                 ${
-                  req.status === 'pending' && canDecide
+                  req.status === 'pending' && canDecideThis
                     ? `<div class="req-admin-actions">
-                        <input type="text" class="field-input req-admin-note-input" data-admin-note="${req.id}" maxlength="200" placeholder="Optionaler Kommentar (z. B. Genehmigt / Vertretung geklärt) …" />
+                        <input type="text" class="field-input req-admin-note-input" data-admin-note="${req.id}" maxlength="200" placeholder="Optionale Begründung / Kommentar (wird beim Urlaub gespeichert) …" />
                         <div class="btn-row">
-                          <button type="button" class="btn btn-sm btn-approve" data-decide-id="${req.id}" data-decision="approved">${ICONS.check}<span>Genehmigen</span></button>
+                          <button type="button" class="btn btn-sm btn-approve" data-decide-id="${req.id}" data-decision="approved">${ICONS.check}<span>${isCancel ? 'Storno genehmigen' : 'Genehmigen'}</span></button>
                           <button type="button" class="btn btn-sm btn-danger" data-decide-id="${req.id}" data-decision="rejected">Ablehnen</button>
                         </div>
                       </div>`
-                    : isOwnPending
-                    ? `<div class="btn-row" style="justify-content:flex-end;margin-top:4px">
+                    : canWithdrawOwn
+                    ? `<div class="btn-row" style="justify-content:space-between;align-items:center;margin-top:4px;flex-wrap:wrap">
+                        ${
+                          isTeamlead && isOwnRequest
+                            ? `<span class="muted-note" style="font-size:11px">Eigener Antrag – wartet auf ${req.routingTarget === 'admin' ? 'Administrator' : 'Stellvertretung'}</span>`
+                            : '<span></span>'
+                        }
                         <button type="button" class="btn btn-sm" data-cancel-id="${req.id}">Antrag zurückziehen</button>
                       </div>`
+                    : canRequestCancel
+                    ? showCancelPrompt
+                      ? `<div class="req-admin-actions">
+                          <input type="text" class="field-input req-admin-note-input" data-storno-note="${req.id}" maxlength="200" placeholder="Optionaler Grund für das Storno …" />
+                          <div class="btn-row">
+                            <button type="button" class="btn btn-sm btn-primary" data-confirm-storno="${req.id}">Storno-Anfrage absenden</button>
+                            <button type="button" class="btn btn-sm" data-abort-storno>Abbrechen</button>
+                          </div>
+                        </div>`
+                      : `<div class="btn-row" style="justify-content:flex-end;margin-top:4px">
+                          <button type="button" class="btn btn-sm" data-open-storno="${req.id}">Storno anfragen</button>
+                        </div>`
+                    : req.status === 'approved' && req.hasPendingCancelRequest
+                    ? `<div class="muted-note" style="font-size:11.5px;text-align:right;margin-top:4px">Storno-Anfrage ist bereits offen und wartet auf Freigabe.</div>`
                     : ''
                 }
               </div>
@@ -208,6 +328,7 @@ export function openLeaveRequestsModal(): void {
 
       <div class="modal-body" style="gap:14px">
         ${errorText ? `<div class="auth-alert error">${escapeHtml(errorText)}</div>` : ''}
+        ${warningText ? `<div class="req-conflict-banner warn"><span>⚠ ${escapeHtml(warningText)}</span></div>` : ''}
 
         ${
           canSubmitForSelf
@@ -216,17 +337,18 @@ export function openLeaveRequestsModal(): void {
                   <h4 class="settings-section-title">Neuen Antrag stellen</h4>
                   <span style="font-size:11px;color:var(--text-secondary)">Wird vorläufig als <strong>GU</strong> vorgemerkt</span>
                 </div>
+                ${routingBannerHtml}
 
                 <div class="req-form-grid">
                   ${
-                    canDecide && store.state.people.length > 1
+                    canManageTeam && store.state.people.length > 1
                       ? `<div class="form-field">
                           <label class="form-label" for="req-person">Mitarbeiter</label>
                           <select id="req-person" class="select-macos" style="max-width:none;width:100%">
                             ${store.state.people
                               .map(
                                 (p) =>
-                                  `<option value="${p.id}" ${p.id === selectedPersonId ? 'selected' : ''}>${escapeHtml(p.name)}${p.isSelf ? ' (Ich)' : ''}</option>`
+                                  `<option value="${p.id}" ${p.id === selectedPersonId ? 'selected' : ''}>${escapeHtml(p.name)}${p.isSelf ? ' (Ich)' : ''}${p.teamName ? ` · ${escapeHtml(p.teamName)}` : ''}</option>`
                               )
                               .join('')}
                           </select>
@@ -277,8 +399,8 @@ export function openLeaveRequestsModal(): void {
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <div class="segmented">
-            <button type="button" class="segmented-btn ${filterTab === 'pending' ? 'active' : ''}" data-req-tab="pending">Offen (${pendingCount})</button>
-            <button type="button" class="segmented-btn ${filterTab === 'all' ? 'active' : ''}" data-req-tab="all">Alle (${requests.length})</button>
+            <button type="button" class="segmented-btn ${filterTab === 'pending' ? 'active' : ''}" data-req-tab="pending">${isAdmin ? 'Für mich offen' : 'Offen'} (${pendingCount})</button>
+            <button type="button" class="segmented-btn ${filterTab === 'all' ? 'active' : ''}" data-req-tab="all">${isAdmin ? 'Alle (Admin-Übersicht)' : 'Alle'} (${requests.length})</button>
           </div>
           <button type="button" class="btn btn-sm" data-req-refresh>Aktualisieren</button>
         </div>
@@ -308,6 +430,7 @@ export function openLeaveRequestsModal(): void {
 
     sheet.querySelector<HTMLSelectElement>('#req-person')?.addEventListener('change', (e) => {
       selectedPersonId = Number((e.target as HTMLSelectElement).value);
+      render();
     });
     sheet.querySelector<HTMLSelectElement>('#req-type')?.addEventListener('change', (e) => {
       requestType = (e.target as HTMLSelectElement).value as LeaveRequestType;
@@ -340,20 +463,27 @@ export function openLeaveRequestsModal(): void {
       }
       submitting = true;
       errorText = '';
+      warningText = '';
       render();
       try {
         const res = await cloudClient.createLeaveRequest({
-          ...(canDecide && selectedPersonId ? { personId: selectedPersonId } : {}),
+          ...(canManageTeam && selectedPersonId ? { personId: selectedPersonId } : {}),
           dates,
           requestType,
           halfDay: dates.length === 1 && halfDay,
           note: noteText.trim(),
         });
         requests = res.requests;
+        warningText = res.noTeamleadWarning ?? '';
         noteText = '';
         halfDay = false;
         submitting = false;
-        store.showToast('Urlaubsantrag eingereicht und als GU vorgemerkt', 'success');
+        store.showToast(
+          warningText
+            ? 'Antrag als GU vorgemerkt – Hinweis: Gruppe hat noch keine Teamleitung'
+            : 'Urlaubsantrag eingereicht und als GU vorgemerkt',
+          warningText ? 'info' : 'success'
+        );
         void store.refreshCloudSilent();
         render();
       } catch (err) {
@@ -369,14 +499,20 @@ export function openLeaveRequestsModal(): void {
         const decision = btn.dataset.decision as 'approved' | 'rejected';
         const noteInput = sheet.querySelector<HTMLInputElement>(`[data-admin-note="${id}"]`);
         const adminNote = noteInput?.value.trim() ?? '';
+        const targetReq = requests.find((r) => r.id === id);
         btn.disabled = true;
         try {
           const res = await cloudClient.decideLeaveRequest(id, decision, adminNote);
           requests = res.requests;
+          const isCancel = targetReq?.requestKind === 'cancel';
           store.showToast(
-            decision === 'approved'
-              ? 'Antrag genehmigt – im Dienstplan als Urlaub (U) eingetragen'
-              : 'Antrag abgelehnt – Vormerkung entfernt',
+            isCancel
+              ? decision === 'approved'
+                ? 'Storno genehmigt – Urlaubstage wurden wieder freigegeben'
+                : 'Storno abgelehnt – Urlaub bleibt im Dienstplan bestehen'
+              : decision === 'approved'
+              ? 'Antrag genehmigt – als Urlaub (U) inkl. Genehmigungsdetails gespeichert'
+              : 'Antrag abgelehnt – GU-Vormerkung entfernt',
             decision === 'approved' ? 'success' : 'info'
           );
           void store.refreshCloudSilent();
@@ -396,6 +532,39 @@ export function openLeaveRequestsModal(): void {
           const res = await cloudClient.cancelLeaveRequest(id);
           requests = res.requests;
           store.showToast('Antrag zurückgezogen', 'info');
+          void store.refreshCloudSilent();
+          render();
+        } catch (err) {
+          errorText = err instanceof Error ? err.message : String(err);
+          render();
+        }
+      });
+    });
+
+    sheet.querySelectorAll<HTMLButtonElement>('[data-open-storno]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cancelPromptId = Number(btn.dataset.openStorno);
+        render();
+      });
+    });
+
+    sheet.querySelector('[data-abort-storno]')?.addEventListener('click', () => {
+      cancelPromptId = null;
+      render();
+    });
+
+    sheet.querySelectorAll<HTMLButtonElement>('[data-confirm-storno]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.confirmStorno);
+        const inp = sheet.querySelector<HTMLInputElement>(`[data-storno-note="${id}"]`);
+        const reason = inp?.value.trim() ?? '';
+        btn.disabled = true;
+        try {
+          const res = await cloudClient.requestCancelLeaveRequest(id, reason);
+          requests = res.requests;
+          cancelPromptId = null;
+          warningText = res.noTeamleadWarning ?? '';
+          store.showToast('Storno-Anfrage an die Teamleitung gesendet', 'success');
           void store.refreshCloudSilent();
           render();
         } catch (err) {

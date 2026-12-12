@@ -8,9 +8,12 @@ import type {
   Entry,
   LeaveRequest,
   LeaveRequestType,
+  LeaveRoutingTarget,
   Person,
   SpecialLeaveStatus,
   Team,
+  TeamGroupCandidate,
+  TeamGroupOverviewPayload,
   UserRole,
   UserVisibility,
   VacationAllowance,
@@ -34,6 +37,7 @@ async function requestJson<T>(
     serverUrl?: string;
     token?: string | null;
     skipAuth?: boolean;
+    extraHeaders?: Record<string, string>;
   } = {}
 ): Promise<T> {
   const baseUrl = normalizeServerUrl(options.serverUrl ?? getSavedCloudServerUrl());
@@ -43,6 +47,7 @@ async function requestJson<T>(
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    ...(options.extraHeaders ?? {}),
   };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -142,8 +147,10 @@ export const cloudClient = {
     });
   },
 
-  getBootstrap(year: number): Promise<CloudBootstrapPayload> {
-    return requestJson(`/api/bootstrap?year=${encodeURIComponent(String(year))}`);
+  getBootstrap(year: number, options: { backgroundPoll?: boolean } = {}): Promise<CloudBootstrapPayload> {
+    return requestJson(`/api/bootstrap?year=${encodeURIComponent(String(year))}`, {
+      extraHeaders: options.backgroundPoll ? { 'X-Background-Poll': '1' } : undefined,
+    });
   },
 
   getYearData(year: number): Promise<YearDataPayload> {
@@ -265,13 +272,16 @@ export const cloudClient = {
 
   createUser(payload: {
     username: string;
+    email?: string;
     password: string;
     displayName: string;
     jobRole?: string;
     role: UserRole;
     teamId?: number | null;
+    additionalTeamIds?: number[];
     visibility?: UserVisibility;
     canEditSelf?: boolean;
+    canManageTeam?: boolean;
     mustChangePassword?: boolean;
     personId?: number | null;
     defaultVacationDays?: number;
@@ -285,10 +295,13 @@ export const cloudClient = {
   updateUser(
     id: number,
     payload: {
+      email?: string;
       role?: UserRole;
       teamId?: number | null;
+      additionalTeamIds?: number[];
       visibility?: UserVisibility;
       canEditSelf?: boolean;
+      canManageTeam?: boolean;
       isActive?: boolean;
       personId?: number | null;
     }
@@ -378,7 +391,32 @@ export const cloudClient = {
     });
   },
 
-  // Leave Requests Workflow (v1.4.0)
+  // Delegated Teamlead Group Management (DSGVO-safe)
+  getTeamleadGroup(): Promise<TeamGroupOverviewPayload> {
+    return requestJson('/api/teamlead/group');
+  },
+
+  searchTeamleadGroupCandidate(exactQuery: string): Promise<{ candidate: TeamGroupCandidate | null }> {
+    return requestJson(`/api/teamlead/group/search?q=${encodeURIComponent(exactQuery)}`);
+  },
+
+  addTeamleadGroupMember(payload: {
+    personId?: number;
+    exactQuery?: string;
+  }): Promise<TeamGroupOverviewPayload> {
+    return requestJson('/api/teamlead/group/members', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  removeTeamleadGroupMember(personId: number): Promise<TeamGroupOverviewPayload> {
+    return requestJson(`/api/teamlead/group/members/${personId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Leave Requests Workflow (v1.4.0 + v1.6 Routing/Storno)
   listLeaveRequests(year?: number): Promise<LeaveRequest[]> {
     const q = year ? `?year=${encodeURIComponent(String(year))}` : '';
     return requestJson(`/api/leave-requests${q}`);
@@ -390,10 +428,30 @@ export const cloudClient = {
     requestType: LeaveRequestType;
     halfDay?: boolean;
     note?: string;
-  }): Promise<{ id: number; requests: LeaveRequest[] }> {
+  }): Promise<{
+    id: number;
+    requests: LeaveRequest[];
+    routingTarget?: LeaveRoutingTarget;
+    noTeamleadWarning?: string | null;
+  }> {
     return requestJson('/api/leave-requests', {
       method: 'POST',
       body: payload,
+    });
+  },
+
+  requestCancelLeaveRequest(
+    id: number,
+    note = ''
+  ): Promise<{
+    id: number;
+    requests: LeaveRequest[];
+    routingTarget?: LeaveRoutingTarget;
+    noTeamleadWarning?: string | null;
+  }> {
+    return requestJson(`/api/leave-requests/${id}/request-cancel`, {
+      method: 'POST',
+      body: { note },
     });
   },
 

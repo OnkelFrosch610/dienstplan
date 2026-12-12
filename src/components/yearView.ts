@@ -224,6 +224,12 @@ export function renderYearView(onAddPerson: () => void): HTMLElement {
         if (hol) tooltipParts.push(`Feiertag: ${hol.name}`);
         if (sf) tooltipParts.push(`Schulferien: ${sf.name} (${formatSchoolHolidayRange(sf, year)})`);
         if (cat) tooltipParts.push(`Status: ${cat.name} (${cat.shortCode})${isHalf ? ' · Halber Tag (0,5)' : ''}`);
+        if (entry?.approvedByName) {
+          tooltipParts.push(`Genehmigt von: ${entry.approvedByName}`);
+        }
+        if (entry?.approvalNote) {
+          tooltipParts.push(`Begründung: ${entry.approvalNote}`);
+        }
         if (hasNote) tooltipParts.push(`Notiz: ${entry!.note}`);
 
         const inner = cat

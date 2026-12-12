@@ -28,21 +28,30 @@ CREATE TABLE IF NOT EXISTS categories (
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  email TEXT NOT NULL DEFAULT '',
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('admin', 'teamlead', 'user')),
   person_id INTEGER UNIQUE REFERENCES people(id) ON DELETE SET NULL,
   team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
   visibility TEXT NOT NULL DEFAULT 'self_only' CHECK (visibility IN ('self_only', 'team_masked', 'team_full')),
   can_edit_self INTEGER NOT NULL DEFAULT 1 CHECK (can_edit_self IN (0, 1)),
+  can_manage_team INTEGER NOT NULL DEFAULT 0 CHECK (can_manage_team IN (0, 1)),
   must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS person_teams (
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  PRIMARY KEY (person_id, team_id)
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at TEXT NOT NULL,
+  last_activity_at TEXT NOT NULL DEFAULT (datetime('now')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -56,6 +65,9 @@ CREATE TABLE IF NOT EXISTS entries (
   category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
   note TEXT NOT NULL DEFAULT '',
   day_fraction REAL NOT NULL DEFAULT 1.0,
+  approved_by_name TEXT NOT NULL DEFAULT '',
+  approval_note TEXT NOT NULL DEFAULT '',
+  approved_request_id INTEGER REFERENCES leave_requests(id) ON DELETE SET NULL,
   updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(person_id, date)
@@ -83,6 +95,10 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
   requested_by_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+  routing_target TEXT NOT NULL DEFAULT 'teamlead' CHECK (routing_target IN ('teamlead', 'admin')),
+  request_kind TEXT NOT NULL DEFAULT 'leave' CHECK (request_kind IN ('leave', 'cancel')),
+  parent_request_id INTEGER REFERENCES leave_requests(id) ON DELETE SET NULL,
   start_date TEXT NOT NULL,
   end_date TEXT NOT NULL,
   dates_json TEXT NOT NULL DEFAULT '[]',
@@ -93,6 +109,7 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   employee_note TEXT NOT NULL DEFAULT '',
   admin_note TEXT NOT NULL DEFAULT '',
   decided_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  decided_by_name TEXT NOT NULL DEFAULT '',
   decided_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

@@ -30,6 +30,7 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
   let errorMsg = '';
   let resetTargetId: number | null = null;
   let eraseTargetId: number | null = null;
+  let extraGroupsTargetId: number | null = null;
 
   const loadData = async () => {
     loading = true;
@@ -55,6 +56,7 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
     const currentUserId = store.state.cloudUser?.id ?? -1;
     const settings = store.state.settings;
     const retentionMonths = Number(settings.retention_months ?? '36');
+    const sessionTimeoutMinutes = Number(settings.session_timeout_minutes ?? '30');
     const privacyContact = settings.privacy_contact ?? '';
     const privacyNotice = settings.privacy_notice ?? '';
 
@@ -79,6 +81,10 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
               const isMe = u.id === currentUserId;
               const showReset = resetTargetId === u.id;
               const showErase = eraseTargetId === u.id;
+              const showExtraGroups = extraGroupsTargetId === u.id;
+              const extraTeamNames = (u.additionalTeamIds ?? [])
+                .map((tid) => teams.find((t) => t.id === tid)?.name)
+                .filter((n): n is string => Boolean(n));
               const roleBadgeStyle =
                 u.role === 'admin'
                   ? ''
@@ -91,28 +97,43 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                       <strong>${escapeHtml(u.personName || u.username)}</strong>
                       <code style="font-size:11px;color:var(--text-secondary)">@${escapeHtml(u.username)}</code>
+                      ${u.email ? `<span style="font-size:11px;color:var(--text-tertiary)">${escapeHtml(u.email)}</span>` : ''}
                       <span class="self-badge" style="${roleBadgeStyle}">${ROLE_LABELS[u.role]}</span>
-                      ${u.teamName ? `<span class="req-type-pill">${escapeHtml(u.teamName)}</span>` : ''}
+                      ${u.teamName ? `<span class="req-type-pill" title="Hauptgruppe (Urlaubs-Routing)">${escapeHtml(u.teamName)}</span>` : ''}
+                      ${extraTeamNames.map((n) => `<span class="req-type-pill" style="opacity:0.78" title="Weitere Gruppe">+${escapeHtml(n)}</span>`).join('')}
+                      ${u.role === 'teamlead' && u.canManageTeam ? `<span class="self-badge" style="background:rgba(16,185,129,0.14);color:#059669" title="Darf Mitglieder zu seiner eigenen Gruppe hinzufügen">Gruppenverw.</span>` : ''}
                       ${isMe ? '<span class="self-badge" style="background:rgba(16,185,129,0.16);color:#059669">Du</span>' : ''}
                       ${!u.isActive ? '<span class="self-badge" style="background:var(--danger-soft);color:var(--danger)">Deaktiviert</span>' : ''}
                     </div>
                     <div class="admin-user-controls">
                       <select class="select-macos" style="height:26px;font-size:11.5px;max-width:140px" data-user-role="${u.id}" title="Rolle (RBAC)">
                         <option value="user" ${u.role === 'user' ? 'selected' : ''}>Mitarbeiter (nur Ich)</option>
-                        <option value="teamlead" ${u.role === 'teamlead' ? 'selected' : ''}>Teamleitung (eigenes Team)</option>
+                        <option value="teamlead" ${u.role === 'teamlead' ? 'selected' : ''}>Teamleitung (eigene Gruppe)</option>
                         <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Administrator (alles)</option>
                       </select>
-                      <select class="select-macos" style="height:26px;font-size:11.5px;max-width:165px" data-user-team="${u.id}" title="Team-Zugehörigkeit">
+                      <select class="select-macos" style="height:26px;font-size:11.5px;max-width:165px" data-user-team="${u.id}" title="Hauptgruppe (für Urlaubsantrags-Routing)">
                         ${teamOptionsHtml(u.teamId)}
                       </select>
-                      <label class="checkbox-row" style="font-size:11.5px">
-                        <input type="checkbox" data-user-edit="${u.id}" ${u.canEditSelf || u.role !== 'user' ? 'checked' : ''} ${u.role !== 'user' ? 'disabled' : ''} />
-                        <span>Eigene Tage bearbeitbar</span>
-                      </label>
+                      ${
+                        u.role === 'teamlead'
+                          ? `<label class="checkbox-row" style="font-size:11.5px" title="Erlaubt dieser Teamleitung, eigene Gruppenmitglieder aus dem Pool ‚Ohne Gruppe‘ oder per exakter E-Mail hinzuzufügen">
+                              <input type="checkbox" data-user-manage-team="${u.id}" ${u.canManageTeam ? 'checked' : ''} />
+                              <span>Eigene Gruppe verwalten</span>
+                            </label>`
+                          : `<label class="checkbox-row" style="font-size:11.5px">
+                              <input type="checkbox" data-user-edit="${u.id}" ${u.canEditSelf || u.role !== 'user' ? 'checked' : ''} ${u.role !== 'user' ? 'disabled' : ''} />
+                              <span>Eigene Tage bearbeitbar</span>
+                            </label>`
+                      }
                     </div>
                   </div>
 
                   <div class="admin-user-actions">
+                    ${
+                      teams.length > 1
+                        ? `<button type="button" class="btn btn-sm" data-open-extra-groups="${u.id}" title="Weitere Gruppen zuweisen (Hauptgruppe bleibt fürs Routing)">Gruppen</button>`
+                        : ''
+                    }
                     <button type="button" class="btn btn-sm" data-open-reset="${u.id}">Passwort neu</button>
                     ${
                       !isMe
@@ -121,6 +142,29 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
                         : ''
                     }
                   </div>
+
+                  ${
+                    showExtraGroups
+                      ? `<div class="admin-reset-bar" style="flex-wrap:wrap">
+                          <span style="font-size:11.5px;color:var(--text-secondary);width:100%">
+                            <strong>Weitere Gruppen für ${escapeHtml(u.personName || u.username)}</strong> (Hauptgruppe „${escapeHtml(u.teamName ?? 'Keine')}“ bleibt maßgeblich für das Urlaubs-Routing):
+                          </span>
+                          <div style="display:flex;gap:10px;flex-wrap:wrap;flex:1">
+                            ${teams
+                              .filter((t) => t.id !== u.teamId)
+                              .map(
+                                (t) => `<label class="checkbox-row" style="font-size:11.5px">
+                                  <input type="checkbox" data-extra-group-cb="${u.id}" value="${t.id}" ${(u.additionalTeamIds ?? []).includes(t.id) ? 'checked' : ''} />
+                                  <span>${escapeHtml(t.name)}</span>
+                                </label>`
+                              )
+                              .join('')}
+                          </div>
+                          <button type="button" class="btn btn-sm btn-primary" data-save-extra-groups="${u.id}">Speichern</button>
+                          <button type="button" class="btn btn-sm" data-cancel-inline>Abbrechen</button>
+                        </div>`
+                      : ''
+                  }
 
                   ${
                     showReset
@@ -166,8 +210,11 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
               <input id="nu-password" class="field-input" style="height:30px" type="password" required minlength="6" placeholder="mind. 6 Zeichen" />
             </div>
             <div class="form-field">
-              <label class="form-label" for="nu-job">Position</label>
-              <input id="nu-job" class="field-input" style="height:30px" type="text" placeholder="optional" />
+              <label class="form-label" for="nu-job">Position / E-Mail (optional)</label>
+              <div style="display:flex;gap:6px">
+                <input id="nu-job" class="field-input" style="height:30px;flex:1;min-width:90px" type="text" placeholder="Position" />
+                <input id="nu-email" class="field-input" style="height:30px;flex:1;min-width:120px" type="email" placeholder="E-Mail (optional)" />
+              </div>
             </div>
           </div>
 
@@ -175,15 +222,19 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <select id="nu-role" class="select-macos" style="height:30px;max-width:210px">
                 <option value="user">Rolle: Mitarbeiter (nur eigene Daten)</option>
-                <option value="teamlead">Rolle: Teamleitung (eigenes Team)</option>
+                <option value="teamlead">Rolle: Teamleitung (eigene Gruppe)</option>
                 <option value="admin">Rolle: Administrator (Vollzugriff)</option>
               </select>
-              <select id="nu-team" class="select-macos" style="height:30px;max-width:190px">
+              <select id="nu-team" class="select-macos" style="height:30px;max-width:190px" title="Hauptgruppe (Urlaubs-Routing)">
                 ${teamOptionsHtml(teams[0]?.id ?? null)}
               </select>
               <label class="checkbox-row" style="font-size:12px">
                 <input id="nu-can-edit" type="checkbox" checked />
                 <span>Eigene Tage bearbeitbar</span>
+              </label>
+              <label class="checkbox-row" style="font-size:12px" title="Nur für Teamleitungen: darf Mitglieder zur eigenen Gruppe hinzufügen">
+                <input id="nu-can-manage-team" type="checkbox" />
+                <span>Eigene Gruppe verwalten</span>
               </label>
               <label class="checkbox-row" style="font-size:12px">
                 <input id="nu-must-change" type="checkbox" checked />
@@ -205,39 +256,101 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
         </div>
       `;
     } else if (activeTab === 'teams') {
+      const unassignedUsers = users.filter((u) => u.teamId === null && (u.additionalTeamIds?.length ?? 0) === 0);
       const teamRowsHtml =
         teams.length === 0
-          ? `<div class="muted-note" style="padding:12px 0">Noch keine Teams angelegt. Lege unten dein erstes Team an (z. B. „Team Nord“, „Praxis“, „IT“).</div>`
+          ? `<div class="muted-note" style="padding:12px 0">Noch keine Gruppen angelegt. Lege unten deine erste Gruppe an (z. B. „Intensivpflege“, „Team Nord“, „Verwaltung“).</div>`
           : teams
-              .map(
-                (t) => `
-              <div class="admin-user-row">
-                <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:180px">
-                  <input type="text" class="field-input" style="height:28px;max-width:260px" data-team-name-input="${t.id}" value="${escapeHtml(t.name)}" maxlength="60" />
-                  <span class="req-type-pill">${t.memberCount ?? 0} ${(t.memberCount ?? 0) === 1 ? 'Mitglied' : 'Mitglieder'}</span>
-                </div>
-                <div class="btn-row">
-                  <button type="button" class="btn btn-sm" data-save-team="${t.id}">Umbenennen</button>
-                  <button type="button" class="btn btn-sm btn-danger" data-delete-team="${t.id}">Löschen</button>
-                </div>
-              </div>
-            `
-              )
-              .join('');
+              .map((t) => {
+                const members = users
+                  .filter((u) => u.teamId === t.id || (u.additionalTeamIds ?? []).includes(t.id))
+                  .sort((a, b) => {
+                    const order = (r: UserRole) => (r === 'teamlead' ? 0 : r === 'admin' ? 1 : 2);
+                    return order(a.role) - order(b.role) || (a.personName || a.username).localeCompare(b.personName || b.username, 'de');
+                  });
+                const leadCount = members.filter((m) => m.role === 'teamlead' && m.teamId === t.id && m.isActive).length;
+                const memberListHtml =
+                  members.length === 0
+                    ? `<div class="muted-note" style="font-size:11.5px;padding:4px 2px">Noch keine Mitglieder zugewiesen.</div>`
+                    : members
+                        .map((m) => {
+                          const isPrimary = m.teamId === t.id;
+                          const badgeStyle =
+                            m.role === 'teamlead'
+                              ? 'background:rgba(139,92,246,0.16);color:#7c3aed'
+                              : m.role === 'admin'
+                              ? ''
+                              : 'background:var(--bg-control);color:var(--text-secondary)';
+                          return `
+                            <div class="group-member-line">
+                              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                                <strong>${escapeHtml(m.personName || m.username)}</strong>
+                                <code style="font-size:11px;color:var(--text-secondary)">@${escapeHtml(m.username)}</code>
+                                <span class="self-badge" style="${badgeStyle}">${ROLE_LABELS[m.role]}</span>
+                                ${m.role === 'teamlead' && m.canManageTeam ? `<span class="self-badge" style="background:rgba(16,185,129,0.14);color:#059669">Gruppenverw.</span>` : ''}
+                                ${!isPrimary ? `<span class="req-type-pill">Zweitgruppe</span>` : ''}
+                                ${!m.isActive ? `<span class="self-badge" style="background:var(--danger-soft);color:var(--danger)">Gesperrt</span>` : ''}
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('');
+
+                return `
+                  <div class="admin-group-card">
+                    <div class="admin-group-header">
+                      <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:180px;flex-wrap:wrap">
+                        <input type="text" class="field-input" style="height:28px;max-width:240px;font-weight:650" data-team-name-input="${t.id}" value="${escapeHtml(t.name)}" maxlength="60" />
+                        <span class="req-type-pill">${members.length} ${members.length === 1 ? 'Mitglied' : 'Mitglieder'}</span>
+                        <span class="req-type-pill" style="${leadCount === 0 ? 'background:rgba(245,158,11,0.18);color:#b45309' : 'background:rgba(139,92,246,0.14);color:#7c3aed'}">
+                          ${leadCount === 0 ? 'Keine Teamleitung' : `${leadCount} Teamleitung${leadCount > 1 ? 'en (inkl. Vertr.)' : ''}`}
+                        </span>
+                      </div>
+                      <div class="btn-row">
+                        <button type="button" class="btn btn-sm" data-save-team="${t.id}">Umbenennen</button>
+                        <button type="button" class="btn btn-sm btn-danger" data-delete-team="${t.id}">Löschen</button>
+                      </div>
+                    </div>
+                    <div class="admin-group-members">${memberListHtml}</div>
+                  </div>
+                `;
+              })
+              .join('') +
+            (unassignedUsers.length > 0
+              ? `<div class="admin-group-card" style="opacity:0.9">
+                  <div class="admin-group-header">
+                    <div style="display:flex;align-items:center;gap:8px">
+                      <strong style="font-size:13px">Ohne Gruppe (Pool für Teamleitungen)</strong>
+                      <span class="req-type-pill">${unassignedUsers.length}</span>
+                    </div>
+                  </div>
+                  <div class="admin-group-members">
+                    ${unassignedUsers
+                      .map(
+                        (u) => `<div class="group-member-line">
+                          <strong>${escapeHtml(u.personName || u.username)}</strong>
+                          <code style="font-size:11px;color:var(--text-secondary)">@${escapeHtml(u.username)}</code>
+                          <span class="self-badge" style="background:var(--bg-control);color:var(--text-secondary)">${ROLE_LABELS[u.role]}</span>
+                        </div>`
+                      )
+                      .join('')}
+                  </div>
+                </div>`
+              : '');
 
       bodyHtml = `
         <form id="admin-create-team-form" class="settings-section" style="gap:10px">
-          <h4 class="settings-section-title">Neues Team anlegen</h4>
-          <div class="muted-note">Teamleitungen (<code>teamlead</code>) sehen und verwalten ausschließlich Mitglieder ihres zugewiesenen Teams (inkl. Krankheitstage). Normale Mitarbeiter (<code>user</code>) sehen nach DSGVO Art. 5 immer nur sich selbst.</div>
+          <h4 class="settings-section-title">Neue Gruppe / Team anlegen</h4>
+          <div class="muted-note">Nur Administratoren sehen diese globale Gruppenübersicht inkl. aller Mitgliederlisten. Eine Gruppe kann mehrere Teamleitungen (Teamleitung + Stellvertretung) haben.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input id="new-team-name" class="field-input" style="flex:1;min-width:200px" type="text" required maxlength="60" placeholder="z. B. Team Nord, Verwaltung, Schicht A …" />
-            <button type="submit" class="btn btn-primary">${ICONS.plus}<span>Team erstellen</span></button>
+            <input id="new-team-name" class="field-input" style="flex:1;min-width:200px" type="text" required maxlength="60" placeholder="z. B. Intensivpflege, Team Nord, Verwaltung …" />
+            <button type="submit" class="btn btn-primary">${ICONS.plus}<span>Gruppe erstellen</span></button>
           </div>
         </form>
 
         <div class="settings-section" style="gap:8px">
-          <h4 class="settings-section-title">Vorhandene Teams (${teams.length})</h4>
-          <div style="display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto">
+          <h4 class="settings-section-title">Globale Gruppenübersicht (${teams.length})</h4>
+          <div style="display:flex;flex-direction:column;gap:10px;max-height:360px;overflow-y:auto">
             ${teamRowsHtml}
           </div>
         </div>
@@ -246,9 +359,26 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
       bodyHtml = `
         <div class="settings-section" style="gap:10px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <h4 class="settings-section-title">Aufbewahrungsfrist & Automatisches Löschkonzept (Art. 5, 17 DSGVO)</h4>
+            <h4 class="settings-section-title">Automatischer Sitzungs-Timeout (Schutz auf Stations- & Büro-PCs)</h4>
             <button type="button" class="btn btn-sm" data-open-audit>${ICONS.history}<span>Audit-Log öffnen</span></button>
           </div>
+          <div class="muted-note">
+            Meldet inaktive Benutzer nach der eingestellten Zeit automatisch ab (sowohl im Browser/Desktop als auch serverseitig).
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <select id="gdpr-timeout-select" class="select-macos" style="max-width:250px">
+              <option value="15" ${sessionTimeoutMinutes === 15 ? 'selected' : ''}>15 Minuten (Streng · Stations-PC)</option>
+              <option value="20" ${sessionTimeoutMinutes === 20 ? 'selected' : ''}>20 Minuten</option>
+              <option value="30" ${sessionTimeoutMinutes === 30 ? 'selected' : ''}>30 Minuten (Empfohlen)</option>
+              <option value="60" ${sessionTimeoutMinutes === 60 ? 'selected' : ''}>60 Minuten</option>
+              <option value="0" ${sessionTimeoutMinutes === 0 ? 'selected' : ''}>Deaktiviert</option>
+            </select>
+            <button type="button" class="btn btn-sm" data-save-timeout>Timeout speichern</button>
+          </div>
+        </div>
+
+        <div class="settings-section" style="gap:10px">
+          <h4 class="settings-section-title">Aufbewahrungsfrist & Automatisches Löschkonzept (Art. 5, 17 DSGVO)</h4>
           <div class="muted-note">
             Dienstplan-Einträge und abgeschlossene Urlaubsanträge, die älter als die gewählte Frist sind, werden automatisch einmal täglich im Hintergrund bereinigt.
           </div>
@@ -323,23 +453,27 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
       errorMsg = '';
       const displayName = sheet.querySelector<HTMLInputElement>('#nu-display')!.value.trim();
       const username = sheet.querySelector<HTMLInputElement>('#nu-username')!.value.trim();
+      const email = sheet.querySelector<HTMLInputElement>('#nu-email')?.value.trim() ?? '';
       const password = sheet.querySelector<HTMLInputElement>('#nu-password')!.value;
       const jobRole = sheet.querySelector<HTMLInputElement>('#nu-job')!.value.trim();
       const role = sheet.querySelector<HTMLSelectElement>('#nu-role')!.value as UserRole;
       const teamRaw = sheet.querySelector<HTMLSelectElement>('#nu-team')!.value;
       const teamId = teamRaw ? Number(teamRaw) : null;
       const canEditSelf = sheet.querySelector<HTMLInputElement>('#nu-can-edit')!.checked;
+      const canManageTeam = sheet.querySelector<HTMLInputElement>('#nu-can-manage-team')?.checked ?? false;
       const mustChangePassword = sheet.querySelector<HTMLInputElement>('#nu-must-change')!.checked;
 
       try {
         const res = await cloudClient.createUser({
           displayName,
           username,
+          email,
           password,
           jobRole,
           role,
           teamId,
           canEditSelf,
+          canManageTeam,
           mustChangePassword,
         });
         users = res.users;
@@ -403,6 +537,58 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
       });
     });
 
+    sheet.querySelectorAll<HTMLInputElement>('[data-user-manage-team]').forEach((cb) => {
+      cb.addEventListener('change', async () => {
+        const id = Number(cb.dataset.userManageTeam);
+        try {
+          const res = await cloudClient.updateUser(id, { canManageTeam: cb.checked });
+          users = res.users;
+          teams = res.teams;
+          store.showToast(
+            cb.checked
+              ? 'Gruppenverwaltung für Teamleitung freigeschaltet'
+              : 'Gruppenverwaltung für Teamleitung deaktiviert',
+            'success'
+          );
+          render();
+        } catch (err) {
+          errorMsg = err instanceof Error ? err.message : String(err);
+          render();
+        }
+      });
+    });
+
+    sheet.querySelectorAll<HTMLButtonElement>('[data-open-extra-groups]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = Number(btn.dataset.openExtraGroups);
+        resetTargetId = null;
+        eraseTargetId = null;
+        extraGroupsTargetId = extraGroupsTargetId === id ? null : id;
+        render();
+      });
+    });
+
+    sheet.querySelectorAll<HTMLButtonElement>('[data-save-extra-groups]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.saveExtraGroups);
+        const checked = Array.from(
+          sheet.querySelectorAll<HTMLInputElement>(`[data-extra-group-cb="${id}"]:checked`)
+        ).map((el) => Number(el.value));
+        try {
+          const res = await cloudClient.updateUser(id, { additionalTeamIds: checked });
+          users = res.users;
+          teams = res.teams;
+          extraGroupsTargetId = null;
+          await store.refreshCloudSilent();
+          store.showToast('Zusätzliche Gruppen gespeichert', 'success');
+          render();
+        } catch (err) {
+          errorMsg = err instanceof Error ? err.message : String(err);
+          render();
+        }
+      });
+    });
+
     sheet.querySelectorAll<HTMLButtonElement>('[data-toggle-active]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = Number(btn.dataset.toggleActive);
@@ -442,6 +628,7 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
       el.addEventListener('click', () => {
         resetTargetId = null;
         eraseTargetId = null;
+        extraGroupsTargetId = null;
         render();
       });
     });
@@ -545,6 +732,24 @@ export function openAdminUsersModal(initialTab: 'users' | 'teams' | 'gdpr' = 'us
     // --- Tab 3: DSGVO ---
     sheet.querySelector('[data-open-audit]')?.addEventListener('click', () => {
       openAuditLogModal();
+    });
+
+    sheet.querySelector('[data-save-timeout]')?.addEventListener('click', async () => {
+      const val = sheet.querySelector<HTMLSelectElement>('#gdpr-timeout-select')!.value;
+      try {
+        await cloudClient.setSetting('session_timeout_minutes', val);
+        await store.refreshCloudSilent();
+        store.showToast(
+          Number(val) > 0
+            ? `Automatischer Sitzungs-Timeout auf ${val} Minuten gesetzt`
+            : 'Automatischer Sitzungs-Timeout deaktiviert',
+          'success'
+        );
+        render();
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : String(err);
+        render();
+      }
     });
 
     sheet.querySelector('[data-save-retention]')?.addEventListener('click', async () => {
